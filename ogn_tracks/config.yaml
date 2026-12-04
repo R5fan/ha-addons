@@ -1,5 +1,5 @@
 name: OGN Track Recorder
-version: "0.1.1"
+version: "0.2.0"
 slug: ogn_tracks
 description: Records glider tracks from the Open Glider Network and serves them to the thermal maps
 url: https://github.com/R5fan/ha-addons
@@ -27,6 +27,12 @@ options:
   ssl: false
   certfile: fullchain.pem
   keyfile: privkey.pem
+  convek_key: ""
+  convek_region: de
+  convek_bbox: "5.2,7.4,49.4,53.6"
+  convek_fields: [wstar_ms, cloudbase_agl_ft, convergence_ms]
+  convek_times_utc: ["10:00", "12:00", "14:00"]
+  convek_refresh_utc: ["05:30", "10:30"]
 schema:
   regions:
     - str
@@ -38,3 +44,12 @@ schema:
   ssl: bool
   certfile: str
   keyfile: str
+  convek_key: password?
+  convek_region: str
+  convek_bbox: str
+  convek_fields:
+    - str
+  convek_times_utc:
+    - str
+  convek_refresh_utc:
+    - str

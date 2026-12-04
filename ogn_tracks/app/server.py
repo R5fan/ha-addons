@@ -8,7 +8,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -19,7 +19,10 @@ DB = os.path.join(DATA, "tracks.db")
 
 DEFAULTS = {"regions": ["-23.43,18.27,500", "51.0,4.8,300"], "aircraft_types": [1, 2],
             "min_interval_s": 4, "retention_days": 30, "cors_origin": "*",
-            "ssl": False, "certfile": "fullchain.pem", "keyfile": "privkey.pem"}
+            "ssl": False, "certfile": "fullchain.pem", "keyfile": "privkey.pem",
+            "convek_key": "", "convek_region": "de", "convek_bbox": "5.2,7.4,49.4,53.6",
+            "convek_fields": ["wstar_ms", "cloudbase_agl_ft", "convergence_ms"],
+            "convek_times_utc": ["10:00", "12:00", "14:00"], "convek_refresh_utc": ["05:30", "10:30"]}
 
 
 def log(*a):
@@ -362,6 +365,10 @@ class H(BaseHTTPRequestHandler):
                                                regions=[list(r) for r in OPT["regions"]],
                                                aircraft_24h=n_ac, points_24h=n_pts,
                                                db_mb=round(os.path.getsize(DB) / 1e6, 1) if os.path.exists(DB) else 0))
+                if path == "/api/convek":
+                    with CVK_LOCK:
+                        return self.send(200, CVK if CVK.get("fields") else {"ok": False, "errors": CVK.get("errors", []),
+                                                                             "reason": "no forecast yet" if OPT["convek_key"] else "no API key configured"})
                 if path == "/api/tracks":
                     ids = [x.strip().upper() for x in q.get("ids", [""])[0].split(",") if x.strip()]
                     if not ids:
@@ -395,11 +402,84 @@ class H(BaseHTTPRequestHandler):
                 pass
 
 
+# ---------------- Convek soaring forecast (optional) ----------------
+CVK_FILE = os.path.join(DATA, "convek.json")
+CVK = {"ok": False}
+CVK_LOCK = threading.Lock()
+RND = {"wstar_ms": 1, "convergence_ms": 2, "cloudbase_agl_ft": -1, "cloudbase_msl_m": -1, "boundary_layer_m": -1}
+
+
+def cvk_get(params):
+    url = "https://api.convek.dev/v1/grid?" + "&".join(f"{k}={v}" for k, v in params.items())
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + OPT["convek_key"], "User-Agent": "glidar-ogn-tracks/" + VERSION})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read().decode())
+
+
+def cvk_fetch(slot):
+    w, e, s_, n = (x.strip() for x in OPT["convek_bbox"].split(","))
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    out = {"ok": True, "slot": slot, "fetched": int(time.time() * 1000), "date": day, "region": OPT["convek_region"],
+           "fields": {}, "errors": []}
+    for f in OPT["convek_fields"]:
+        for t in OPT["convek_times_utc"]:
+            try:
+                g = cvk_get(dict(region=OPT["convek_region"], resolution="4km", field=f, date=day, time=t,
+                                 west=w, east=e, south=s_, north=n))
+            except Exception as ex:
+                out["errors"].append(f"{f} {t}: {ex}")
+                log("convek", f, t, ex)
+                continue
+            if "lat" not in out:
+                out["lat"] = [[round(v, 4) for v in row] for row in g.get("grid_lat", [])]
+                out["lon"] = [[round(v, 4) for v in row] for row in g.get("grid_lon", [])]
+                out["model"] = g.get("rasp_model")
+            d = RND.get(f, 2)
+            data = [[(None if v is None else (round(v, d) if isinstance(v, (int, float)) and d >= 0 else (int(round(v, d)) if isinstance(v, (int, float)) else v))) for v in row] for row in g.get("data", [])]
+            fo = out["fields"].setdefault(f, {"units": g.get("units"), "t": {}})
+            fo["t"][g.get("valid_time", t)] = data
+    out["ok"] = bool(out["fields"])
+    return out
+
+
+def convek_loop():
+    global CVK
+    try:
+        with open(CVK_FILE) as fh:
+            CVK = json.load(fh)
+    except Exception:
+        pass
+    if not OPT["convek_key"]:
+        log("convek: no API key set, forecast disabled")
+        return
+    per = len(OPT["convek_fields"]) * len(OPT["convek_times_utc"])
+    if per * len(OPT["convek_refresh_utc"]) > 25:
+        log(f"convek: {per * len(OPT['convek_refresh_utc'])} requests/day exceeds the free 25; using only the first refresh time")
+        OPT["convek_refresh_utc"] = OPT["convek_refresh_utc"][:1]
+    while True:
+        now = time.gmtime()
+        hm = time.strftime("%H:%M", now)
+        due = [r for r in sorted(OPT["convek_refresh_utc"]) if r <= hm]
+        slot = time.strftime("%Y-%m-%d ", now) + (due[-1] if due else "prev")
+        if due and CVK.get("slot") != slot:
+            log("convek: fetching", slot)
+            res = cvk_fetch(slot)
+            if res["ok"]:
+                with CVK_LOCK:
+                    CVK = res
+                with open(CVK_FILE, "w") as fh:
+                    json.dump(res, fh, separators=(",", ":"))
+                log(f"convek: ok, {sum(len(v['t']) for v in res['fields'].values())} grids, {len(res['errors'])} errors")
+            else:
+                CVK = dict(CVK, slot=slot, errors=res["errors"])
+        time.sleep(120)
+
+
 def main():
     log(f"OGN Track Recorder {VERSION}; regions {OPT['regions']}; types {sorted(OPT['aircraft_types'])}")
     db_init()
     ddb_reload()
-    for fn in (flusher, ddb_loop, aprs_loop):
+    for fn in (flusher, ddb_loop, aprs_loop, convek_loop):
         threading.Thread(target=fn, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), H)
     if OPT["ssl"]:
