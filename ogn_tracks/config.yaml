@@ -1,0 +1,40 @@
+name: OGN Track Recorder
+version: "0.1.0"
+slug: ogn_tracks
+description: Records glider tracks from the Open Glider Network and serves them to the thermal maps
+url: https://github.com/R5fan/ha-addons
+arch:
+  - aarch64
+  - amd64
+  - armv7
+init: false
+startup: application
+boot: auto
+map:
+  - ssl:ro
+ports:
+  8099/tcp: 8099
+ports_description:
+  8099/tcp: Track API (put this behind HTTPS)
+options:
+  regions:
+    - "-23.43,18.27,500"
+    - "51.0,4.8,300"
+  aircraft_types: [1, 2]
+  min_interval_s: 4
+  retention_days: 30
+  cors_origin: "*"
+  ssl: false
+  certfile: fullchain.pem
+  keyfile: privkey.pem
+schema:
+  regions:
+    - str
+  aircraft_types:
+    - int(0,15)
+  min_interval_s: int(1,60)
+  retention_days: int(1,3650)
+  cors_origin: str
+  ssl: bool
+  certfile: str
+  keyfile: str

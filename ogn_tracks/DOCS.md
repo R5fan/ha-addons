@@ -1,0 +1,53 @@
+# OGN Track Recorder
+
+Listens to the Open Glider Network (the same live data as live.glidernet.org) and stores the track of every
+glider and tow plane in your regions. The Veronica and Benelux thermal maps use it to show a plane's whole
+flight of the day, even if your phone only opened the map later.
+
+## Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `regions` | Veronica 500 km, Benelux 300 km | One line per area: `latitude,longitude,radius_km` |
+| `aircraft_types` | `1, 2` | OGN types to keep: 1 glider, 2 tow plane, 3 helicopter, 6 hang glider, 7 paraglider, 8 powered aircraft |
+| `min_interval_s` | `4` | Keep at most one point per aircraft every N seconds |
+| `retention_days` | `30` | Delete points older than this |
+| `cors_origin` | `*` | Which websites may read the data. Set to `https://r5fan.github.io` to allow only your maps |
+| `ssl` | `false` | Serve HTTPS directly using certificates in `/ssl` (e.g. from the Let's Encrypt or DuckDNS add-on) |
+| `certfile` / `keyfile` | `fullchain.pem` / `privkey.pem` | Certificate file names inside `/ssl` |
+
+Pilots who set "no tracking" in their FLARM or in the OGN device database are never stored. Registrations
+and competition numbers are only shown for devices that allow identification.
+
+## HTTPS is required
+
+The maps are served over HTTPS from GitHub, and browsers block them from reading a plain `http://` address.
+Pick one:
+
+1. **Cloudflare Tunnel add-on** (no port forwarding): add a public hostname, e.g. `tracks.example.com`,
+   pointing to `http://homeassistant:8099`.
+2. **DuckDNS + Let's Encrypt**: you already have certificates in `/ssl`. Set `ssl: true`, forward a port on
+   your router (e.g. 8099) to your Home Assistant machine, and use `https://yourname.duckdns.org:8099`.
+3. **NGINX Proxy Manager add-on**: add a proxy host for `homeassistant:8099` with a certificate.
+
+Nabu Casa remote access only forwards Home Assistant itself, not add-on ports, so it does not work for this.
+
+## Connecting the map
+
+Open the map once with your server address added, for example:
+
+`https://r5fan.github.io/Veronica-thermals/test/?trk=https://tracks.example.com`
+
+The address is remembered on that device. Use `?trk=off` to forget it.
+
+## API
+
+| Request | Returns |
+|---|---|
+| `/` | Status page |
+| `/api/status` | Connection state and counters |
+| `/api/tracks?ids=DDA5BA,4B1886&from=<ms>&to=<ms>&since=<ms>&step=<s>&bbox=s,w,n,e` | Tracks of several aircraft |
+| `/api/track/DDA5BA?from=<ms>` | One aircraft |
+| `/api/igc/DDA5BA?from=<ms>` | One aircraft as an IGC file (OGN data, not a signed flight recorder file) |
+
+Times are Unix milliseconds. IDs are the 6-character FLARM/OGN address.
