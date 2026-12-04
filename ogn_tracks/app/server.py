@@ -5,10 +5,11 @@ Stdlib only, so the add-on needs nothing beyond python3.
 """
 import gzip, json, math, os, re, socket, sqlite3, ssl, threading, time, traceback
 import urllib.request
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -20,7 +21,7 @@ DB = os.path.join(DATA, "tracks.db")
 DEFAULTS = {"regions": ["-23.43,18.27,500", "51.0,4.8,300"], "aircraft_types": [1, 2],
             "min_interval_s": 4, "retention_days": 30, "cors_origin": "*",
             "ssl": False, "certfile": "fullchain.pem", "keyfile": "privkey.pem",
-            "convek_key": "", "convek_region": "de", "convek_bbox": "5.2,7.4,49.4,53.6",
+            "convek_key": "", "convek_region": "de", "convek_bbox": "5.25,7.0,50.2,52.6",
             "convek_fields": ["wstar_ms", "cloudbase_agl_ft", "convergence_ms"],
             "convek_times_utc": ["10:00", "12:00", "14:00"], "convek_refresh_utc": ["05:30", "10:30"]}
 
@@ -367,7 +368,7 @@ class H(BaseHTTPRequestHandler):
                                                db_mb=round(os.path.getsize(DB) / 1e6, 1) if os.path.exists(DB) else 0))
                 if path == "/api/convek":
                     with CVK_LOCK:
-                        return self.send(200, CVK if CVK.get("fields") else {"ok": False, "errors": CVK.get("errors", []),
+                        return self.send(200, CVK if CVK.get("fields") else {"ok": False, "errors": CVK.get("errors", []), "bbox": OPT["convek_bbox"],
                                                                              "reason": "no forecast yet" if OPT["convek_key"] else "no API key configured"})
                 if path == "/api/tracks":
                     ids = [x.strip().upper() for x in q.get("ids", [""])[0].split(",") if x.strip()]
@@ -412,8 +413,16 @@ RND = {"wstar_ms": 1, "convergence_ms": 2, "cloudbase_agl_ft": -1, "cloudbase_ms
 def cvk_get(params):
     url = "https://api.convek.dev/v1/grid?" + "&".join(f"{k}={v}" for k, v in params.items())
     req = urllib.request.Request(url, headers={"Authorization": "Bearer " + OPT["convek_key"], "User-Agent": "glidar-ogn-tracks/" + VERSION})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read().decode())
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read().decode())
+            msg = body.get("message") or body.get("error") or str(body)
+        except Exception:
+            msg = ""
+        raise RuntimeError(f"HTTP {e.code} {msg}".strip()) from None
 
 
 def cvk_fetch(slot):
@@ -429,6 +438,9 @@ def cvk_fetch(slot):
             except Exception as ex:
                 out["errors"].append(f"{f} {t}: {ex}")
                 log("convek", f, t, ex)
+                if "HTTP 4" in str(ex):   # request problem (bounds, key, quota): stop, don't burn the daily quota
+                    out["ok"] = False
+                    return out
                 continue
             if "lat" not in out:
                 out["lat"] = [[round(v, 4) for v in row] for row in g.get("grid_lat", [])]
@@ -471,7 +483,8 @@ def convek_loop():
                     json.dump(res, fh, separators=(",", ":"))
                 log(f"convek: ok, {sum(len(v['t']) for v in res['fields'].values())} grids, {len(res['errors'])} errors")
             else:
-                CVK = dict(CVK, slot=slot, errors=res["errors"])
+                with CVK_LOCK:
+                    CVK = dict(CVK, slot=slot, errors=res["errors"])
         time.sleep(120)
 
 

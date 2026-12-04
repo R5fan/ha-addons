@@ -6,3 +6,6 @@
 
 ## 0.2.0
 - Optional Convek soaring forecast: set `convek_key` (free key from convek.dev). The add-on fetches thermal strength, cloudbase and convergence a few times a day (18 requests/day by default, within the free 25) and serves them at `/api/convek` for Glidar.
+
+## 0.2.1
+- Convek: smaller default area inside the model edge (5.25–7.0 E, 50.2–52.6 N), show Convek's error message, and stop after the first rejected request so the daily quota is not used up.
