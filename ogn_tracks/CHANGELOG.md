@@ -1,6 +1,7 @@
 ## 0.1.0
 - First version: OGN APRS recorder, SQLite storage, track API with CORS, gzip, optional HTTPS, IGC export.
 
+
 ## 0.1.1
 - Add build.yaml (base image) so newer Home Assistant versions can build the add-on
 
@@ -12,3 +13,7 @@
 
 ## 0.2.2
 - Convek sandbox keys: use the archived test day the sandbox offers, and mark the data as sandbox so Glidar labels it as test data.
+
+## 0.3.0
+- Garmin inReach: MapShare links (from the Glidar settings or the `mapshare` option) are polled every 2 min and stored like OGN points, so gliders stay visible outside OGN coverage.
+- New endpoints: `POST /api/mapshare`, `GET /api/mapshare`, `GET /api/recent`.

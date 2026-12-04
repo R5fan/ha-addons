@@ -3,13 +3,14 @@ APRS feed in SQLite and serves them over a small HTTP API.
 
 Stdlib only, so the add-on needs nothing beyond python3.
 """
-import gzip, json, math, os, re, socket, sqlite3, ssl, threading, time, traceback
+import base64, calendar, gzip, hashlib, json, math, os, re, socket, sqlite3, ssl, threading, time, traceback
+import xml.etree.ElementTree as ET
 import urllib.request
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.2.2"
+VERSION = "0.3.0"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -23,7 +24,8 @@ DEFAULTS = {"regions": ["-23.43,18.27,500", "51.0,4.8,300"], "aircraft_types": [
             "ssl": False, "certfile": "fullchain.pem", "keyfile": "privkey.pem",
             "convek_key": "", "convek_region": "de", "convek_bbox": "5.25,7.0,50.2,52.6",
             "convek_fields": ["wstar_ms", "cloudbase_agl_ft", "convergence_ms"],
-            "convek_times_utc": ["10:00", "12:00", "14:00"], "convek_refresh_utc": ["05:30", "10:30"]}
+            "convek_times_utc": ["10:00", "12:00", "14:00"], "convek_refresh_utc": ["05:30", "10:30"],
+            "mapshare": [], "mapshare_poll_s": 120, "mapshare_max": 50}
 
 
 def log(*a):
@@ -69,6 +71,8 @@ def db_init():
     CREATE TABLE IF NOT EXISTS ac(dev TEXT PRIMARY KEY, typ INTEGER, last INTEGER);
     CREATE TABLE IF NOT EXISTS ddb(dev TEXT PRIMARY KEY, reg TEXT, cn TEXT, model TEXT,
         tracked INTEGER, identified INTEGER);
+    CREATE TABLE IF NOT EXISTS shares(name TEXT PRIMARY KEY, pw TEXT, dev TEXT, label TEXT, model TEXT,
+        added INTEGER, last_t INTEGER, last_poll INTEGER, err TEXT);
     """)
     c.commit()
     c.close()
@@ -290,6 +294,9 @@ def track_query(c, devs, frm, to, since, step):
         rec = {"y": typ[0] if typ else None, "p": pts}
         if d and d[3]:
             rec.update(r=d[0], c=d[1], m=d[2])
+        sm = SHARE_META.get(dev)
+        if sm:
+            rec.update(y=1, r=sm[0], m=sm[1], src="inreach")
         out[dev] = rec
     return out
 
@@ -343,9 +350,44 @@ class H(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", OPT["cors_origin"])
-        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.send_header("Access-Control-Max-Age", "86400")
         self.end_headers()
+
+    def do_POST(self):
+        try:
+            path = urlparse(self.path).path.rstrip("/")
+            if path != "/api/mapshare":
+                return self.send(404, {"error": "not found"})
+            n = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
+            name = share_name(body.get("share"))
+            if not name:
+                return self.send(400, {"error": "not a MapShare link or name"})
+            c = db_connect()
+            try:
+                if body.get("remove"):
+                    dev = share_dev(name)
+                    c.execute("DELETE FROM shares WHERE name=?", (name,))
+                    c.commit()
+                    SHARE_META.pop(dev, None)
+                    return self.send(200, {"ok": True, "removed": name})
+                if c.execute("SELECT COUNT(*) FROM shares").fetchone()[0] >= int(OPT.get("mapshare_max", 50)) and \
+                        not c.execute("SELECT 1 FROM shares WHERE name=?", (name,)).fetchone():
+                    return self.send(429, {"error": "too many MapShare links on this server"})
+                try:
+                    dev, label, npts = share_add(c, name, str(body.get("password") or "")[:100])
+                except urllib.error.HTTPError as e:
+                    return self.send(400, {"error": "Garmin says HTTP %d (wrong name or password?)" % e.code})
+                except ValueError as e:
+                    return self.send(400, {"error": str(e)})
+                return self.send(200, {"ok": True, "name": name, "dev": dev, "label": label, "points_24h": npts})
+            finally:
+                c.close()
+        except Exception as e:
+            traceback.print_exc()
+            return self.send(500, {"error": str(e)})
 
     def do_GET(self):
         try:
@@ -370,6 +412,17 @@ class H(BaseHTTPRequestHandler):
                     with CVK_LOCK:
                         return self.send(200, CVK if CVK.get("fields") else {"ok": False, "errors": CVK.get("errors", []), "bbox": OPT["convek_bbox"],
                                                                              "reason": "no forecast yet" if OPT["convek_key"] else "no API key configured"})
+                if path == "/api/mapshare":
+                    rows = c.execute("SELECT name,dev,label,model,last_t,last_poll,err FROM shares ORDER BY name").fetchall()
+                    return self.send(200, {"shares": [dict(zip(("name", "dev", "label", "model", "last_t", "last_poll", "err"), r)) for r in rows]})
+                if path == "/api/recent":
+                    age = qint(q, "age", 1800) * 1000
+                    out = {}
+                    for name, dev, label, model in c.execute("SELECT name,dev,label,model FROM shares").fetchall():
+                        rows = c.execute("SELECT t,lat,lon,alt FROM pts WHERE dev=? AND t>? ORDER BY t DESC LIMIT 2", (dev, now - age)).fetchall()
+                        if rows:
+                            out[dev] = {"y": 1, "r": label, "m": model, "src": "inreach", "p": [[t, la / 1e5, lo / 1e5, al] for t, la, lo, al in reversed(rows)]}
+                    return self.send(200, {"now": now, "ac": out})
                 if path == "/api/tracks":
                     ids = [x.strip().upper() for x in q.get("ids", [""])[0].split(",") if x.strip()]
                     if not ids:
@@ -401,6 +454,112 @@ class H(BaseHTTPRequestHandler):
                 self.send(500, {"error": str(e)})
             except Exception:
                 pass
+
+
+# ---------------- Garmin inReach MapShare ----------------
+# Positions from a public (or password-protected) MapShare page are polled and stored like OGN points,
+# under a stable pseudo device id, so gliders stay visible where there is no OGN coverage.
+SHARE_META = {}   # dev -> (label, model)
+KML = "{http://www.opengis.net/kml/2.2}"
+
+
+def share_name(x):
+    x = (x or "").strip()
+    m = re.search(r"share\.garmin\.com/(?:Feed/Share/)?([A-Za-z0-9_.-]{2,60})", x)
+    n = m.group(1) if m else x
+    return n if re.fullmatch(r"[A-Za-z0-9_.-]{2,60}", n) else None
+
+
+def share_dev(name):
+    return hashlib.sha1(("inreach:" + name.lower()).encode()).hexdigest()[:6].upper()
+
+
+def share_fetch(name, pw, since_ms):
+    d1 = time.strftime("%Y-%m-%dT%H:%Mz", time.gmtime(since_ms / 1000))
+    req = urllib.request.Request(f"https://share.garmin.com/Feed/Share/{name}?d1={d1}",
+                                 headers={"User-Agent": "glidar-tracks/" + VERSION})
+    if pw:
+        req.add_header("Authorization", "Basic " + base64.b64encode(f"glidar:{pw}".encode()).decode())
+    with urllib.request.urlopen(req, timeout=30) as r:
+        body = r.read().decode("utf-8-sig", "replace")
+    if not body.strip():
+        return None, None, None   # Garmin answers an unknown (or private, wrong password) map with an empty page
+    root = ET.fromstring(body)
+    pts, label, model = [], None, None
+    for pm in root.iter(KML + "Placemark"):
+        when = pm.find(f".//{KML}TimeStamp/{KML}when")
+        co = pm.find(f".//{KML}Point/{KML}coordinates")
+        if when is None or co is None:
+            continue
+        data = {e.get("name"): (e.findtext(KML + "value") or "") for e in pm.iter(KML + "Data")}
+        if data.get("Valid GPS Fix", "True") != "True":
+            continue
+        try:
+            lo, la, al = (float(v) for v in co.text.strip().split(",")[:3])
+            t = calendar.timegm(time.strptime(when.text.strip()[:19], "%Y-%m-%dT%H:%M:%S")) * 1000
+        except Exception:
+            continue
+        pts.append((t, la, lo, al))
+        label = data.get("Map Display Name") or data.get("Name") or label
+        model = data.get("Device Type") or model
+    return pts, label, model
+
+
+def share_add(c, name, pw=""):
+    dev = share_dev(name)
+    pts, label, model = share_fetch(name, pw, int(time.time() * 1000) - 86400000)
+    if pts is None:
+        raise ValueError("Garmin has no public MapShare page called '%s' (or it needs a password)" % name)
+    now = int(time.time() * 1000)
+    c.execute("INSERT INTO shares VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET pw=excluded.pw",
+              (name, pw, dev, label or name, model or "inReach", now, 0, 0, None))
+    if pts:
+        c.executemany("INSERT OR IGNORE INTO pts VALUES(?,?,?,?,?)",
+                      [(dev, t, round(la * 1e5), round(lo * 1e5), round(al)) for t, la, lo, al in pts])
+        c.execute("INSERT INTO ac VALUES(?,1,?) ON CONFLICT(dev) DO UPDATE SET last=excluded.last", (dev, now))
+        c.execute("UPDATE shares SET last_t=MAX(COALESCE(last_t,0),?),last_poll=? WHERE name=?", (max(p[0] for p in pts), now, name))
+    c.commit()
+    SHARE_META[dev] = (label or name, model or "inReach")
+    return dev, label or name, len(pts)
+
+
+def mapshare_loop():
+    c = db_connect()
+    for x in OPT.get("mapshare") or []:
+        parts = [p.strip() for p in str(x).split(",")]
+        n = share_name(parts[0])
+        if n:
+            try:
+                share_add(c, n, parts[1] if len(parts) > 1 else "")
+            except Exception as e:
+                log(f"mapshare {n}: {e}")
+    for name, dev, label, model in c.execute("SELECT name,dev,label,model FROM shares"):
+        SHARE_META[dev] = (label, model)
+    while True:
+        try:
+            now = int(time.time() * 1000)
+            for name, pw, dev, last_t in c.execute("SELECT name,pw,dev,last_t FROM shares").fetchall():
+                try:
+                    pts, label, model = share_fetch(name, pw, max(last_t or 0, now - 86400000) - 60000)
+                    pts = pts or []
+                    new = [(dev, t, round(la * 1e5), round(lo * 1e5), round(al)) for t, la, lo, al in pts if t > (last_t or 0)]
+                    if new:
+                        c.executemany("INSERT OR IGNORE INTO pts VALUES(?,?,?,?,?)", new)
+                        c.execute("INSERT INTO ac VALUES(?,1,?) ON CONFLICT(dev) DO UPDATE SET last=excluded.last", (dev, now))
+                    lt = max([last_t or 0] + [p[1] for p in new])
+                    c.execute("UPDATE shares SET last_t=?,last_poll=?,err=NULL,label=COALESCE(?,label),model=COALESCE(?,model) WHERE name=?",
+                              (lt, now, label, model, name))
+                    if label:
+                        SHARE_META[dev] = (label, model or SHARE_META.get(dev, ("", "inReach"))[1])
+                except urllib.error.HTTPError as e:
+                    c.execute("UPDATE shares SET last_poll=?,err=? WHERE name=?", (now, f"HTTP {e.code}", name))
+                except Exception as e:
+                    c.execute("UPDATE shares SET last_poll=?,err=? WHERE name=?", (now, str(e)[:200], name))
+            c.commit()
+        except Exception:
+            STATE["errors"] += 1
+            traceback.print_exc()
+        time.sleep(max(30, int(OPT.get("mapshare_poll_s", 120))))
 
 
 # ---------------- Convek soaring forecast (optional) ----------------
@@ -501,7 +660,7 @@ def main():
     log(f"OGN Track Recorder {VERSION}; regions {OPT['regions']}; types {sorted(OPT['aircraft_types'])}")
     db_init()
     ddb_reload()
-    for fn in (flusher, ddb_loop, aprs_loop, convek_loop):
+    for fn in (flusher, ddb_loop, aprs_loop, convek_loop, mapshare_loop):
         threading.Thread(target=fn, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), H)
     if OPT["ssl"]:
