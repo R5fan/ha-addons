@@ -9,3 +9,6 @@
 
 ## 0.2.1
 - Convek: smaller default area inside the model edge (5.25–7.0 E, 50.2–52.6 N), show Convek's error message, and stop after the first rejected request so the daily quota is not used up.
+
+## 0.2.2
+- Convek sandbox keys: use the archived test day the sandbox offers, and mark the data as sandbox so Glidar labels it as test data.

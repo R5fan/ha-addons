@@ -9,7 +9,7 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -428,8 +428,17 @@ def cvk_get(params):
 def cvk_fetch(slot):
     w, e, s_, n = (x.strip() for x in OPT["convek_bbox"].split(","))
     day = time.strftime("%Y-%m-%d", time.gmtime())
+    sandbox = OPT["convek_key"].startswith("cvk_sandbox_")
+    if sandbox:   # sandbox keys only serve a few archived days: ask once which ones and use the first
+        try:
+            cvk_get(dict(region=OPT["convek_region"], resolution="4km", field="wstar_ms", date=day, time="12:00",
+                         west=w, east=e, south=s_, north=n))
+        except Exception as ex:
+            m = re.search(r"Available dates: (\d{4}-\d{2}-\d{2})", str(ex))
+            if m:
+                day = m.group(1)
     out = {"ok": True, "slot": slot, "fetched": int(time.time() * 1000), "date": day, "region": OPT["convek_region"],
-           "fields": {}, "errors": []}
+           "sandbox": sandbox, "fields": {}, "errors": []}
     for f in OPT["convek_fields"]:
         for t in OPT["convek_times_utc"]:
             try:
