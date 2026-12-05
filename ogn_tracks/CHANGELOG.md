@@ -26,3 +26,6 @@
 - Home Assistant sensors: gliders in the air now, gliders seen today, OGN flights and thermals of the last full day, totals, number of heatmap snapshots.
 - OGN visits now record the local half hour, so OGN flights also count in the time-of-day heatmaps (older days stay all-day only).
 - Daily heatmap snapshots (IGC + OGN, ground-source and climb views) as PNG in /media/glidar, visible in the Media browser.
+
+## 0.5.1
+- Default regions now cover northern France, Benelux, all of the Netherlands, Germany and Poland (existing installs keep their own regions: edit them in the add-on options).
