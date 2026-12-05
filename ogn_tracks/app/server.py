@@ -10,7 +10,7 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.5.2"
+VERSION = "0.5.3"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -665,8 +665,24 @@ SNAP_DIR = "/media/glidar" if os.path.isdir("/media") else os.path.join(DATA, "s
 HA_LOG = {"ok": False, "warned": False}
 
 
+def sup_token():
+    """The Supervisor puts the token in the container environment; s6-overlay hides it from the
+    main command unless it is read back from the saved container environment."""
+    for k in ("SUPERVISOR_TOKEN", "HASSIO_TOKEN"):
+        if os.environ.get(k):
+            return os.environ[k]
+        try:
+            with open(f"/run/s6/container_environment/{k}") as f:
+                v = f.read().strip()
+            if v:
+                return v
+        except OSError:
+            pass
+    return None
+
+
 def ha_state(entity, state, attrs):
-    tok = os.environ.get("SUPERVISOR_TOKEN")
+    tok = sup_token()
     if not OPT.get("ha_sensors", True):
         return
     if not tok:

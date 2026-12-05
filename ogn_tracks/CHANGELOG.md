@@ -33,3 +33,6 @@
 ## 0.5.2
 - The log now says when Home Assistant sensors start publishing, or why they cannot.
 - No more "Broken pipe" tracebacks when a phone closes the page before an answer arrives.
+
+## 0.5.3
+- Fix: Home Assistant sensors now find the Supervisor token (it was hidden from the server by the container's startup system).
