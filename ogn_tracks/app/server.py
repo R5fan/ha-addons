@@ -10,7 +10,7 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.5.0"
+VERSION = "0.5.2"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -373,7 +373,10 @@ class H(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the phone closed the page or lost signal before the answer arrived
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -659,15 +662,26 @@ SITES = {"veronica": {"home": (-23.4334, 18.2714), "gnd": 1345}, "benelux": {"ho
 SNAP_DIR = "/media/glidar" if os.path.isdir("/media") else os.path.join(DATA, "snapshots")
 
 
+HA_LOG = {"ok": False, "warned": False}
+
+
 def ha_state(entity, state, attrs):
     tok = os.environ.get("SUPERVISOR_TOKEN")
-    if not tok or not OPT.get("ha_sensors", True):
+    if not OPT.get("ha_sensors", True):
+        return
+    if not tok:
+        if not HA_LOG["warned"]:
+            HA_LOG["warned"] = True
+            log("HA sensors: no SUPERVISOR_TOKEN (is homeassistant_api enabled for this add-on?)")
         return
     req = urllib.request.Request(f"http://supervisor/core/api/states/{entity}", method="POST",
                                  data=json.dumps({"state": state, "attributes": attrs}).encode(),
                                  headers={"Authorization": "Bearer " + tok, "Content-Type": "application/json"})
     try:
         urllib.request.urlopen(req, timeout=10).read()
+        if not HA_LOG["ok"]:
+            HA_LOG["ok"] = True
+            log(f"HA sensors: publishing sensor.glidar_* (first: {entity} = {state})")
     except Exception as e:
         log(f"HA sensor {entity}: {e}")
 

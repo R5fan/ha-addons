@@ -29,3 +29,7 @@
 
 ## 0.5.1
 - Default regions now cover northern France, Benelux, all of the Netherlands, Germany and Poland (existing installs keep their own regions: edit them in the add-on options).
+
+## 0.5.2
+- The log now says when Home Assistant sensors start publishing, or why they cannot.
+- No more "Broken pipe" tracebacks when a phone closes the page before an answer arrives.
