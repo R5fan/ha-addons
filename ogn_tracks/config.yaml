@@ -1,5 +1,5 @@
 name: OGN Track Recorder
-version: "0.4.0"
+version: "0.5.0"
 slug: ogn_tracks
 description: Records glider tracks from the Open Glider Network and serves them to the thermal maps
 url: https://github.com/R5fan/ha-addons
@@ -10,8 +10,10 @@ arch:
 init: false
 startup: application
 boot: auto
+homeassistant_api: true
 map:
   - ssl:ro
+  - media:rw
 ports:
   8099/tcp: 8099
 ports_description:
@@ -35,6 +37,8 @@ options:
   convek_refresh_utc: ["05:30", "10:30"]
   mapshare: []
   mapshare_poll_s: 120
+  ha_sensors: true
+  snapshots: true
 schema:
   regions:
     - str
@@ -58,3 +62,6 @@ schema:
   mapshare:
     - str?
   mapshare_poll_s: int(30,3600)?
+  ha_sensors: bool?
+  snapshots: bool?
+  glidar_url: str?

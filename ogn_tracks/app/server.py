@@ -3,14 +3,14 @@ APRS feed in SQLite and serves them over a small HTTP API.
 
 Stdlib only, so the add-on needs nothing beyond python3.
 """
-import base64, calendar, gzip, hashlib, json, math, os, re, socket, sqlite3, ssl, threading, time, traceback
+import base64, calendar, gzip, hashlib, json, math, os, re, socket, sqlite3, ssl, struct, threading, time, traceback, zlib
 import xml.etree.ElementTree as ET
 import urllib.request
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -25,7 +25,8 @@ DEFAULTS = {"regions": ["-23.43,18.27,500", "51.0,4.8,300"], "aircraft_types": [
             "convek_key": "", "convek_region": "de", "convek_bbox": "5.25,7.0,50.2,52.6",
             "convek_fields": ["wstar_ms", "cloudbase_agl_ft", "convergence_ms"],
             "convek_times_utc": ["10:00", "12:00", "14:00"], "convek_refresh_utc": ["05:30", "10:30"],
-            "mapshare": [], "mapshare_poll_s": 120, "mapshare_max": 50}
+            "mapshare": [], "mapshare_poll_s": 120, "mapshare_max": 50,
+            "ha_sensors": True, "snapshots": True, "glidar_url": "https://glidar.org"}
 
 
 def log(*a):
@@ -76,11 +77,33 @@ def db_init():
         a0 INTEGER, a1 INTEGER, rate REAL, gain INTEGER, dur INTEGER, we REAL, wn REAL);
     CREATE INDEX IF NOT EXISTS stat_climbs_ll ON stat_climbs(lat, lon);
     CREATE TABLE IF NOT EXISTS stat_visits(day TEXT, ci INTEGER, cj INTEGER, n INTEGER, PRIMARY KEY(day, ci, cj));
+    CREATE TABLE IF NOT EXISTS stat_vis2(day TEXT, ci INTEGER, cj INTEGER, m INTEGER, n INTEGER, PRIMARY KEY(day, ci, cj, m));
     CREATE TABLE IF NOT EXISTS shares(name TEXT PRIMARY KEY, pw TEXT, dev TEXT, label TEXT, model TEXT,
         added INTEGER, last_t INTEGER, last_poll INTEGER, err TEXT);
     """)
+    # 0.5.0: visits gained local half-hour masks. Recompute days whose points are still stored,
+    # keep older days as all-day only (m=0).
+    if c.execute("SELECT 1 FROM stat_visits LIMIT 1").fetchone():
+        for (day,) in c.execute("SELECT DISTINCT day FROM stat_visits").fetchall():
+            t0 = calendar.timegm(time.strptime(day, "%Y-%m-%d")) * 1000
+            if c.execute("SELECT 1 FROM pts WHERE t>=? AND t<? LIMIT 1", (t0, t0 + 86400000)).fetchone():
+                c.execute("DELETE FROM stat_days WHERE day=?", (day,))
+            else:
+                c.execute("INSERT OR REPLACE INTO stat_vis2 SELECT day,ci,cj,0,n FROM stat_visits WHERE day=?", (day,))
+        c.execute("DELETE FROM stat_visits")
     c.commit()
     c.close()
+
+
+def tz_off(t, lat):
+    """Local UTC offset in seconds: Namibia UTC+2, Europe CET/CEST (last Sunday of March/October, 01:00 UTC)."""
+    if lat < 0:
+        return 7200
+    y = time.gmtime(t).tm_year
+    def last_sun(m):
+        d = calendar.timegm((y, m, 31, 1, 0, 0, 0, 0, 0))
+        return d - ((time.gmtime(d).tm_wday + 1) % 7) * 86400
+    return 7200 if last_sun(3) <= t < last_sun(10) else 3600
 
 
 BUF, BUF_LOCK = [], threading.Lock()
@@ -424,9 +447,11 @@ class H(BaseHTTPRequestHandler):
                     days = c.execute(f"SELECT day,flights FROM stat_days WHERE day NOT IN ({exs}) ORDER BY day", ex).fetchall()
                     cl = c.execute(f"SELECT day,fh,ph,t,lat,lon,a0,a1,rate,gain,we,wn FROM stat_climbs WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? AND day NOT IN ({exs})",
                                    (bb[0], bb[2], bb[1], bb[3], *ex)).fetchall()
-                    vi = c.execute(f"SELECT substr(day,6,2)+0,ci,cj,SUM(n) FROM stat_visits WHERE ci BETWEEN ? AND ? AND cj BETWEEN ? AND ? AND day NOT IN ({exs}) GROUP BY 1,2,3",
+                    vi = c.execute(f"SELECT substr(day,6,2)+0,ci,cj,m,SUM(n) FROM stat_vis2 WHERE ci BETWEEN ? AND ? AND cj BETWEEN ? AND ? AND day NOT IN ({exs}) GROUP BY 1,2,3,4",
                                    (int(bb[0] * 100), int(bb[2] * 100), int(bb[1] * 100), int(bb[3] * 100), *ex)).fetchall()
-                    return self.send(200, {"days": days, "climbs": cl, "visits": vi, "cell": 0.01})
+                    nt = [d for (d,) in c.execute("SELECT DISTINCT day FROM stat_vis2 WHERE m=0")]
+                    # visits: [month, ci, cj, mask of local half hours (bit k = k*30 min, 0 = unknown), flights]
+                    return self.send(200, {"days": days, "climbs": cl, "visits": vi, "cell": 0.01, "notime": nt, "v": 2})
                 if path == "/api/mapshare":
                     rows = c.execute("SELECT name,dev,label,model,last_t,last_poll,err FROM shares ORDER BY name").fetchall()
                     return self.send(200, {"shares": [dict(zip(("name", "dev", "label", "model", "last_t", "last_poll", "err"), r)) for r in rows]})
@@ -537,10 +562,11 @@ def _flight_stats(s):
             i = j + 1
         else:
             i += 1
-    cells = set(); R = 1.5
+    cells = {}; R = 1.5; off = tz_off(s[0][0], s[0][1])
     for a, b in zip(s, s[1:]):
         if b[0] - a[0] > 120:
             continue
+        bit = 1 << int(((a[0] + off) % 86400) // 1800)
         m = max(1, int(_km(a, b) / 0.5))
         for k in range(m):
             la = a[1] + (b[1] - a[1]) * k / m; lo = a[2] + (b[2] - a[2]) * k / m
@@ -548,7 +574,7 @@ def _flight_stats(s):
             for ci in range(int(math.floor((la - dla) * 100)), int(math.floor((la + dla) * 100)) + 1):
                 for cj in range(int(math.floor((lo - dlo) * 100)), int(math.floor((lo + dlo) * 100)) + 1):
                     if ((ci + .5) / 100 - la) ** 2 * 12365 + ((cj + .5) / 100 - lo) ** 2 * 12365 * kc * kc < R * R:
-                        cells.add((ci, cj))
+                        cells[(ci, cj)] = cells.get((ci, cj), 0) | bit
     return climbs, cells
 
 
@@ -557,7 +583,7 @@ def stats_day(c, day, salt):
     skip = {d for (d,) in c.execute("SELECT dev FROM ddb WHERE tracked=0")}
     devs = [d for (d,) in c.execute("SELECT DISTINCT p.dev FROM pts p JOIN ac a ON a.dev=p.dev WHERE a.typ=1 AND p.t>=? AND p.t<?", (t0, t1))]
     nfl = 0; visits = {}
-    c.execute("DELETE FROM stat_climbs WHERE day=?", (day,)); c.execute("DELETE FROM stat_visits WHERE day=?", (day,))
+    c.execute("DELETE FROM stat_climbs WHERE day=?", (day,)); c.execute("DELETE FROM stat_vis2 WHERE day=?", (day,))
     for dev in devs:
         if dev in skip or SHARE_META.get(dev):
             continue
@@ -582,12 +608,22 @@ def stats_day(c, day, salt):
             c.executemany("INSERT INTO stat_climbs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                           [(day, fh, ph, int(t), round(la, 5), round(lo, 5), int(a0), int(a1), r, int(g), int(du),
                             w[0] if w else None, w[1] if w else None) for t, la, lo, a0, a1, r, g, du, w in climbs])
-            for cell in cells:
-                visits[cell] = visits.get(cell, 0) + 1
-    c.executemany("INSERT INTO stat_visits VALUES(?,?,?,?)", [(day, ci, cj, n) for (ci, cj), n in visits.items()])
+            for cell, m in cells.items():
+                visits[cell + (m,)] = visits.get(cell + (m,), 0) + 1
+    c.executemany("INSERT INTO stat_vis2 VALUES(?,?,?,?,?)", [(day, ci, cj, m, n) for (ci, cj, m), n in visits.items()])
     c.execute("INSERT OR REPLACE INTO stat_days VALUES(?,?,?)", (day, nfl, int(time.time())))
     c.commit()
     return nfl
+
+
+def sensor_loop():
+    time.sleep(60)
+    while True:
+        try:
+            c = db_connect(); ha_update(c); c.close()
+        except Exception:
+            traceback.print_exc()
+        time.sleep(300)
 
 
 def stats_loop():
@@ -601,15 +637,157 @@ def stats_loop():
                 done = {d for (d,) in c.execute("SELECT day FROM stat_days")}
                 today = time.strftime("%Y-%m-%d", time.gmtime())
                 d = time.strftime("%Y-%m-%d", time.gmtime(row[0] / 1000))
+                new = False
                 while d < today:
                     if d not in done:
-                        n = stats_day(c, d, salt); log(f"thermal stats {d}: {n} flights")
+                        n = stats_day(c, d, salt); log(f"thermal stats {d}: {n} flights"); new = True
                     d = time.strftime("%Y-%m-%d", time.gmtime(calendar.timegm(time.strptime(d, "%Y-%m-%d")) + 86400))
+                lastday = c.execute("SELECT MAX(day) FROM stat_days").fetchone()[0]
+                if lastday:
+                    snapshots(c, lastday)
+                if new:
+                    ha_update(c)
             c.close()
         except Exception:
             STATE["errors"] += 1
             traceback.print_exc()
         time.sleep(3600)
+
+
+# ---------------- Home Assistant sensors and daily heatmap snapshots ----------------
+SITES = {"veronica": {"home": (-23.4334, 18.2714), "gnd": 1345}, "benelux": {"home": (51.4, 4.9), "gnd": 40}}
+SNAP_DIR = "/media/glidar" if os.path.isdir("/media") else os.path.join(DATA, "snapshots")
+
+
+def ha_state(entity, state, attrs):
+    tok = os.environ.get("SUPERVISOR_TOKEN")
+    if not tok or not OPT.get("ha_sensors", True):
+        return
+    req = urllib.request.Request(f"http://supervisor/core/api/states/{entity}", method="POST",
+                                 data=json.dumps({"state": state, "attributes": attrs}).encode(),
+                                 headers={"Authorization": "Bearer " + tok, "Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=10).read()
+    except Exception as e:
+        log(f"HA sensor {entity}: {e}")
+
+
+def ha_update(c):
+    now = int(time.time() * 1000)
+    live = c.execute("SELECT COUNT(DISTINCT p.dev) FROM pts p JOIN ac a ON a.dev=p.dev WHERE a.typ=1 AND p.t>?", (now - 300000,)).fetchone()[0]
+    today0 = calendar.timegm(time.strptime(time.strftime("%Y-%m-%d", time.gmtime()), "%Y-%m-%d")) * 1000
+    seen = c.execute("SELECT COUNT(DISTINCT p.dev) FROM pts p JOIN ac a ON a.dev=p.dev WHERE a.typ=1 AND p.t>=?", (today0,)).fetchone()[0]
+    last = c.execute("SELECT day,flights FROM stat_days ORDER BY day DESC LIMIT 1").fetchone()
+    lastcl = c.execute("SELECT COUNT(*),AVG(rate),MAX(rate) FROM stat_climbs WHERE day=?", (last[0],)).fetchone() if last else (0, None, None)
+    tot = c.execute("SELECT COUNT(*),COALESCE(SUM(flights),0) FROM stat_days").fetchone()
+    totcl = c.execute("SELECT COUNT(*) FROM stat_climbs").fetchone()[0]
+    snaps = sorted(f for f in os.listdir(SNAP_DIR) if f.endswith(".png")) if os.path.isdir(SNAP_DIR) else []
+    meas = {"state_class": "measurement"}
+    ha_state("sensor.glidar_gliders_now", live, {**meas, "friendly_name": "Glidar gliders in the air now", "unit_of_measurement": "gliders", "icon": "mdi:airplane"})
+    ha_state("sensor.glidar_gliders_today", seen, {**meas, "friendly_name": "Glidar gliders seen today", "unit_of_measurement": "gliders", "icon": "mdi:airplane-clock"})
+    if last:
+        ha_state("sensor.glidar_flights_last_day", last[1], {**meas, "friendly_name": "Glidar OGN flights (last full day)", "unit_of_measurement": "flights", "icon": "mdi:airplane-takeoff", "day": last[0]})
+        ha_state("sensor.glidar_thermals_last_day", lastcl[0], {**meas, "friendly_name": "Glidar thermals (last full day)", "unit_of_measurement": "thermals", "icon": "mdi:weather-windy",
+                 "day": last[0], "avg_climb_ms": round(lastcl[1] or 0, 2), "best_climb_ms": round(lastcl[2] or 0, 2)})
+    ha_state("sensor.glidar_flights_total", tot[1], {"state_class": "total_increasing", "friendly_name": "Glidar OGN flights (all days)", "unit_of_measurement": "flights", "icon": "mdi:counter", "days": tot[0]})
+    ha_state("sensor.glidar_thermals_total", totcl, {"state_class": "total_increasing", "friendly_name": "Glidar thermals (all days)", "unit_of_measurement": "thermals", "icon": "mdi:counter"})
+    ha_state("sensor.glidar_heatmap_snapshots", len(snaps), {"friendly_name": "Glidar heatmap snapshots", "icon": "mdi:image-multiple", "folder": SNAP_DIR, "latest": snaps[-4:]})
+
+
+def _png(path, w, h, rgba):
+    raw = b"".join(b"\x00" + bytes(rgba[y * w * 4:(y + 1) * w * 4]) for y in range(h))
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def _blur(A, nx, ny):
+    k = [math.exp(-i * i / (2 * 1.44)) for i in range(-3, 4)]; s = sum(k); k = [v / s for v in k]
+    T = [0.0] * (nx * ny); O = [0.0] * (nx * ny)
+    for y in range(ny):
+        row = y * nx
+        for x in range(nx):
+            a = 0.0
+            for i in range(-3, 4):
+                xx = x + i
+                if 0 <= xx < nx:
+                    a += A[row + xx] * k[i + 3]
+            T[row + x] = a
+    for y in range(ny):
+        for x in range(nx):
+            a = 0.0
+            for i in range(-3, 4):
+                yy = y + i
+                if 0 <= yy < ny:
+                    a += T[yy * nx + x] * k[i + 3]
+            O[y * nx + x] = a
+    return O
+
+
+def snapshot_site(c, site, cfg, day):
+    base = OPT.get("glidar_url", "https://glidar.org").rstrip("/")
+    get = lambda u: json.loads(urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "glidar-tracks"}), timeout=60).read())
+    raw = get(f"{base}/sites/{site}-raw.json"); D = get(f"{base}/sites/{site}.json")
+    ex = sorted({f["d"] for f in D["fl"]}); bb = D.get("bb") or [-90, -180, 90, 180]
+    nx, ny, x0, y0 = raw["nx"], raw["ny"], raw["x0"], raw["y0"]; thr = raw["thr"]
+    H0, H1 = cfg["home"]; K = math.cos(math.radians(H0)); S = 111.2
+    P = lambda la, lo: ((lo - H1) * K * S, (H0 - la) * S)
+    sfx = "all_y" if "V_all_y" in raw["maps"] else "all"
+    dec = lambda b: list(struct.unpack("<%dH" % (nx * ny), zlib.decompress(base64.b64decode(b))))
+    V = [float(v) for v in dec(raw["maps"]["V_" + sfx])]
+    exs = ",".join("?" * len(ex)) or "''"
+    for ci, cj, n in c.execute(f"SELECT ci,cj,SUM(n) FROM stat_vis2 WHERE day<=? AND day NOT IN ({exs}) AND ci BETWEEN ? AND ? AND cj BETWEEN ? AND ? GROUP BY 1,2",
+                               (day, *ex, int(bb[0] * 100), int(bb[2] * 100), int(bb[1] * 100), int(bb[3] * 100))):
+        x, y = P((ci + .5) / 100, (cj + .5) / 100); i, j = int(math.floor(x - x0)), int(math.floor(y - y0))
+        if 0 <= i < nx and 0 <= j < ny:
+            V[j * nx + i] += n
+    cl = c.execute(f"SELECT fh,lat,lon,a0,rate,we,wn FROM stat_climbs WHERE day<=? AND day NOT IN ({exs}) AND rate>=? AND gain>=? AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
+                   (day, *ex, thr[0], thr[1], bb[0], bb[2], bb[1], bb[3])).fetchall()
+    Vb = _blur(V, nx, ny); out = {}
+    for vw, key in (("src", "CS_"), ("alt", "CA_")):
+        C = [float(v) for v in dec(raw["maps"][key + sfx])]; cells = {}
+        for fh, la, lo, a0, rate, we, wn in cl:
+            if vw == "src":
+                if we is None or a0 - cfg["gnd"] > 2500:
+                    continue
+                ts = max(0, a0 - cfg["gnd"]) / (rate + 0.8); la = la - wn * ts / 111200; lo = lo - we * ts / (111200 * math.cos(math.radians(la)))
+            x, y = P(la, lo); st = cells.setdefault(fh, set())
+            for dj in range(-2, 3):
+                for di in range(-2, 3):
+                    cx, cy = int(math.floor(x - x0)) + di, int(math.floor(y - y0)) + dj
+                    if 0 <= cx < nx and 0 <= cy < ny and (x0 + cx + .5 - x) ** 2 + (y0 + cy + .5 - y) ** 2 < 2.25:
+                        st.add(cy * nx + cx)
+        for st in cells.values():
+            for k in st:
+                C[k] += 1
+        Cb = _blur(C, nx, ny); bs = max(sum(C) / max(sum(V), 1), 1e-9); px = bytearray(nx * ny * 4)
+        for i in range(nx * ny):
+            if Vb[i] < 3:
+                continue
+            t = math.log2(min(4, max(.25, (Cb[i] + 4 * bs) / (Vb[i] + 4) / bs))) / 2
+            if abs(t) < .08:
+                continue
+            u = abs(t)
+            r, g, b = (127 - 84 * u, 166 - 71 * u, 240 - 23 * u) if t < 0 else (247 - 21 * u, 181 - 129 * u, 29 * u)
+            px[i * 4:i * 4 + 4] = bytes((int(r), int(g), int(b), int(40 + 190 * min(1, u * 1.2))))
+        fn = os.path.join(SNAP_DIR, f"heat_{site}_{vw}_{day}.png"); _png(fn, nx, ny, px); out[vw] = fn
+    json.dump({"site": site, "day": day, "igc_flights": D.get("n"), "ogn_climbs": len(cl), "grid": [x0, y0, nx, ny], "home": cfg["home"]},
+              open(os.path.join(SNAP_DIR, f"heat_{site}_{day}.json"), "w"))
+    return out
+
+
+def snapshots(c, day):
+    if not OPT.get("snapshots", True):
+        return
+    os.makedirs(SNAP_DIR, exist_ok=True)
+    for site, cfg in SITES.items():
+        if os.path.exists(os.path.join(SNAP_DIR, f"heat_{site}_src_{day}.png")):
+            continue
+        try:
+            snapshot_site(c, site, cfg, day); log(f"heatmap snapshot {site} {day}")
+        except Exception as e:
+            log(f"snapshot {site} {day}: {e}")
 
 
 # ---------------- Garmin inReach MapShare ----------------
@@ -816,7 +994,7 @@ def main():
     log(f"OGN Track Recorder {VERSION}; regions {OPT['regions']}; types {sorted(OPT['aircraft_types'])}")
     db_init()
     ddb_reload()
-    for fn in (flusher, ddb_loop, aprs_loop, convek_loop, mapshare_loop, stats_loop):
+    for fn in (flusher, ddb_loop, aprs_loop, convek_loop, mapshare_loop, stats_loop, sensor_loop):
         threading.Thread(target=fn, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), H)
     if OPT["ssl"]:

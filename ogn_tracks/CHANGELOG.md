@@ -21,3 +21,8 @@
 ## 0.4.0
 - Thermal statistics from OGN: each night every finished day of glider tracks is turned into climbs and visited 1 km cells (anonymous, gliders with "no tracking" in the OGN database left out). Glidar adds them to the all-day heatmap.
 - New endpoint: `GET /api/stats`.
+
+## 0.5.0
+- Home Assistant sensors: gliders in the air now, gliders seen today, OGN flights and thermals of the last full day, totals, number of heatmap snapshots.
+- OGN visits now record the local half hour, so OGN flights also count in the time-of-day heatmaps (older days stay all-day only).
+- Daily heatmap snapshots (IGC + OGN, ground-source and climb views) as PNG in /media/glidar, visible in the Media browser.
