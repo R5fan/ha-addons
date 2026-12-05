@@ -10,7 +10,7 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -71,6 +71,11 @@ def db_init():
     CREATE TABLE IF NOT EXISTS ac(dev TEXT PRIMARY KEY, typ INTEGER, last INTEGER);
     CREATE TABLE IF NOT EXISTS ddb(dev TEXT PRIMARY KEY, reg TEXT, cn TEXT, model TEXT,
         tracked INTEGER, identified INTEGER);
+    CREATE TABLE IF NOT EXISTS stat_days(day TEXT PRIMARY KEY, flights INTEGER, done INTEGER);
+    CREATE TABLE IF NOT EXISTS stat_climbs(day TEXT, fh TEXT, ph TEXT, t INTEGER, lat REAL, lon REAL,
+        a0 INTEGER, a1 INTEGER, rate REAL, gain INTEGER, dur INTEGER, we REAL, wn REAL);
+    CREATE INDEX IF NOT EXISTS stat_climbs_ll ON stat_climbs(lat, lon);
+    CREATE TABLE IF NOT EXISTS stat_visits(day TEXT, ci INTEGER, cj INTEGER, n INTEGER, PRIMARY KEY(day, ci, cj));
     CREATE TABLE IF NOT EXISTS shares(name TEXT PRIMARY KEY, pw TEXT, dev TEXT, label TEXT, model TEXT,
         added INTEGER, last_t INTEGER, last_poll INTEGER, err TEXT);
     """)
@@ -412,6 +417,16 @@ class H(BaseHTTPRequestHandler):
                     with CVK_LOCK:
                         return self.send(200, CVK if CVK.get("fields") else {"ok": False, "errors": CVK.get("errors", []), "bbox": OPT["convek_bbox"],
                                                                              "reason": "no forecast yet" if OPT["convek_key"] else "no API key configured"})
+                if path == "/api/stats":
+                    bb = [float(v) for v in (q.get("bbox", ["-90,-180,90,180"])[0]).split(",")]
+                    ex = [d for d in (q.get("exclude", [""])[0]).split(",") if re.fullmatch(r"\d{4}-\d\d-\d\d", d)]
+                    exs = ",".join("?" * len(ex)) or "''"
+                    days = c.execute(f"SELECT day,flights FROM stat_days WHERE day NOT IN ({exs}) ORDER BY day", ex).fetchall()
+                    cl = c.execute(f"SELECT day,fh,ph,t,lat,lon,a0,a1,rate,gain,we,wn FROM stat_climbs WHERE lat BETWEEN ? AND ? AND lon BETWEEN ? AND ? AND day NOT IN ({exs})",
+                                   (bb[0], bb[2], bb[1], bb[3], *ex)).fetchall()
+                    vi = c.execute(f"SELECT substr(day,6,2)+0,ci,cj,SUM(n) FROM stat_visits WHERE ci BETWEEN ? AND ? AND cj BETWEEN ? AND ? AND day NOT IN ({exs}) GROUP BY 1,2,3",
+                                   (int(bb[0] * 100), int(bb[2] * 100), int(bb[1] * 100), int(bb[3] * 100), *ex)).fetchall()
+                    return self.send(200, {"days": days, "climbs": cl, "visits": vi, "cell": 0.01})
                 if path == "/api/mapshare":
                     rows = c.execute("SELECT name,dev,label,model,last_t,last_poll,err FROM shares ORDER BY name").fetchall()
                     return self.send(200, {"shares": [dict(zip(("name", "dev", "label", "model", "last_t", "last_poll", "err"), r)) for r in rows]})
@@ -454,6 +469,147 @@ class H(BaseHTTPRequestHandler):
                 self.send(500, {"error": str(e)})
             except Exception:
                 pass
+
+
+# ---------------- Thermal statistics from OGN tracks (nightly) ----------------
+# Each finished UTC day: find every glider flight, its climbs (>= 60 s circling, >= 80 m gain) and the
+# 0.01-degree cells it passed within 1.5 km of. Only these anonymous totals are kept for the long term;
+# the flight id is a salted hash per day, the pilot id a salted hash, never the device or registration.
+# Gliders whose owners chose "no tracking" in the OGN database are left out entirely.
+def _salt():
+    f = os.path.join(DATA, "stat_salt")
+    if not os.path.exists(f):
+        open(f, "w").write(hashlib.sha1(os.urandom(32)).hexdigest())
+    return open(f).read().strip()
+
+
+def _hd(a, b):
+    la1, lo1, la2, lo2 = map(math.radians, (a[1], a[2], b[1], b[2]))
+    y = math.sin(lo2 - lo1) * math.cos(la2)
+    x = math.cos(la1) * math.sin(la2) - math.sin(la1) * math.cos(la2) * math.cos(lo2 - lo1)
+    return math.degrees(math.atan2(y, x))
+
+
+def _km(a, b):
+    k = math.cos(math.radians(a[1]))
+    return math.hypot((b[1] - a[1]) * 111.2, (b[2] - a[2]) * 111.2 * k)
+
+
+def _windfit(seg):
+    if len(seg) < 20:
+        return None
+    K0 = math.cos(math.radians(seg[0][1]))
+    xy = [((f[2] - seg[0][2]) * 111320 * K0, (f[1] - seg[0][1]) * 111320, f[0]) for f in seg]
+    hds = [math.atan2(b[0] - a[0], b[1] - a[1]) for a, b in zip(xy, xy[1:])]
+    acc = 0; start = 0; cents = []
+    for k in range(1, len(hds)):
+        d = (hds[k] - hds[k - 1] + math.pi) % (2 * math.pi) - math.pi; acc += d
+        if abs(acc) >= 2 * math.pi:
+            pts = xy[start:k + 1]
+            cents.append((sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts), sum(p[2] for p in pts) / len(pts)))
+            acc = 0; start = k + 1
+    if len(cents) < 3:
+        return None
+    t = [c[2] for c in cents]; tm = sum(t) / len(t); vt = sum((x - tm) ** 2 for x in t)
+    if vt <= 0:
+        return None
+    return (round(sum(c[0] * (c[2] - tm) for c in cents) / vt, 2), round(sum(c[1] * (c[2] - tm) for c in cents) / vt, 2))
+
+
+def _flight_stats(s):
+    """s: [(t, lat, lon, alt)] of one flight, >= 4 s apart. Returns (climbs, cells)."""
+    n = len(s); turn = [0.0] * n
+    for i in range(1, n - 1):
+        d = (_hd(s[i], s[i + 1]) - _hd(s[i - 1], s[i]) + 540) % 360 - 180
+        dt = s[i + 1][0] - s[i - 1][0]
+        turn[i] = d / (dt / 2) if dt else 0
+    circ = [abs(sum(turn[max(0, i - 3):i + 3]) / max(1, len(turn[max(0, i - 3):i + 3]))) > 6 for i in range(n)]
+    climbs = []; i = 0
+    while i < n - 1:
+        if circ[i]:
+            j = i
+            while j < n - 1 and (circ[j] or any(circ[j:j + 8])):
+                j += 1
+            seg = s[i:j + 1]; dur = s[j][0] - s[i][0]; gain = s[j][3] - s[i][3]
+            if dur >= 60 and gain >= 80 and gain / dur <= 6 and all(b[0] - a[0] <= 60 for a, b in zip(seg, seg[1:])):
+                climbs.append((s[i][0], sum(f[1] for f in seg) / len(seg), sum(f[2] for f in seg) / len(seg),
+                               s[i][3], s[j][3], round(gain / dur, 2), gain, dur, _windfit(seg)))
+            i = j + 1
+        else:
+            i += 1
+    cells = set(); R = 1.5
+    for a, b in zip(s, s[1:]):
+        if b[0] - a[0] > 120:
+            continue
+        m = max(1, int(_km(a, b) / 0.5))
+        for k in range(m):
+            la = a[1] + (b[1] - a[1]) * k / m; lo = a[2] + (b[2] - a[2]) * k / m
+            kc = math.cos(math.radians(la)); dla = R / 111.2; dlo = R / (111.2 * kc)
+            for ci in range(int(math.floor((la - dla) * 100)), int(math.floor((la + dla) * 100)) + 1):
+                for cj in range(int(math.floor((lo - dlo) * 100)), int(math.floor((lo + dlo) * 100)) + 1):
+                    if ((ci + .5) / 100 - la) ** 2 * 12365 + ((cj + .5) / 100 - lo) ** 2 * 12365 * kc * kc < R * R:
+                        cells.add((ci, cj))
+    return climbs, cells
+
+
+def stats_day(c, day, salt):
+    t0 = calendar.timegm(time.strptime(day, "%Y-%m-%d")) * 1000; t1 = t0 + 86400000
+    skip = {d for (d,) in c.execute("SELECT dev FROM ddb WHERE tracked=0")}
+    devs = [d for (d,) in c.execute("SELECT DISTINCT p.dev FROM pts p JOIN ac a ON a.dev=p.dev WHERE a.typ=1 AND p.t>=? AND p.t<?", (t0, t1))]
+    nfl = 0; visits = {}
+    c.execute("DELETE FROM stat_climbs WHERE day=?", (day,)); c.execute("DELETE FROM stat_visits WHERE day=?", (day,))
+    for dev in devs:
+        if dev in skip or SHARE_META.get(dev):
+            continue
+        raw = c.execute("SELECT t,lat,lon,alt FROM pts WHERE dev=? AND t>=? AND t<? ORDER BY t", (dev, t0, t1)).fetchall()
+        pts = []; last = -1e18
+        for t, la, lo, al in raw:
+            if t - last >= 4000 and al > 0:
+                pts.append((t / 1000, la / 1e5, lo / 1e5, al)); last = t
+        flights = []; cur = []
+        for p in pts:
+            if cur and p[0] - cur[-1][0] > 900:
+                flights.append(cur); cur = []
+            cur.append(p)
+        if cur:
+            flights.append(cur)
+        ph = hashlib.sha1((salt + dev).encode()).hexdigest()[:10]
+        for k, f in enumerate(flights):
+            if len(f) < 60 or f[-1][0] - f[0][0] < 1200 or max(p[3] for p in f) - min(p[3] for p in f) < 300:
+                continue
+            nfl += 1; fh = hashlib.sha1(f"{salt}{dev}{day}{k}".encode()).hexdigest()[:10]
+            climbs, cells = _flight_stats(f)
+            c.executemany("INSERT INTO stat_climbs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                          [(day, fh, ph, int(t), round(la, 5), round(lo, 5), int(a0), int(a1), r, int(g), int(du),
+                            w[0] if w else None, w[1] if w else None) for t, la, lo, a0, a1, r, g, du, w in climbs])
+            for cell in cells:
+                visits[cell] = visits.get(cell, 0) + 1
+    c.executemany("INSERT INTO stat_visits VALUES(?,?,?,?)", [(day, ci, cj, n) for (ci, cj), n in visits.items()])
+    c.execute("INSERT OR REPLACE INTO stat_days VALUES(?,?,?)", (day, nfl, int(time.time())))
+    c.commit()
+    return nfl
+
+
+def stats_loop():
+    time.sleep(90)
+    salt = _salt()
+    while True:
+        try:
+            c = db_connect()
+            row = c.execute("SELECT MIN(t) FROM pts").fetchone()
+            if row and row[0]:
+                done = {d for (d,) in c.execute("SELECT day FROM stat_days")}
+                today = time.strftime("%Y-%m-%d", time.gmtime())
+                d = time.strftime("%Y-%m-%d", time.gmtime(row[0] / 1000))
+                while d < today:
+                    if d not in done:
+                        n = stats_day(c, d, salt); log(f"thermal stats {d}: {n} flights")
+                    d = time.strftime("%Y-%m-%d", time.gmtime(calendar.timegm(time.strptime(d, "%Y-%m-%d")) + 86400))
+            c.close()
+        except Exception:
+            STATE["errors"] += 1
+            traceback.print_exc()
+        time.sleep(3600)
 
 
 # ---------------- Garmin inReach MapShare ----------------
@@ -660,7 +816,7 @@ def main():
     log(f"OGN Track Recorder {VERSION}; regions {OPT['regions']}; types {sorted(OPT['aircraft_types'])}")
     db_init()
     ddb_reload()
-    for fn in (flusher, ddb_loop, aprs_loop, convek_loop, mapshare_loop):
+    for fn in (flusher, ddb_loop, aprs_loop, convek_loop, mapshare_loop, stats_loop):
         threading.Thread(target=fn, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), H)
     if OPT["ssl"]:

@@ -17,3 +17,7 @@
 ## 0.3.0
 - Garmin inReach: MapShare links (from the Glidar settings or the `mapshare` option) are polled every 2 min and stored like OGN points, so gliders stay visible outside OGN coverage.
 - New endpoints: `POST /api/mapshare`, `GET /api/mapshare`, `GET /api/recent`.
+
+## 0.4.0
+- Thermal statistics from OGN: each night every finished day of glider tracks is turned into climbs and visited 1 km cells (anonymous, gliders with "no tracking" in the OGN database left out). Glidar adds them to the all-day heatmap.
+- New endpoint: `GET /api/stats`.
