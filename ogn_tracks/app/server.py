@@ -10,7 +10,7 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.5.4"
+VERSION = "0.5.5"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -530,11 +530,19 @@ class H(BaseHTTPRequestHandler):
                     return self.send(200, {"now": now, "ac": out})
                 if path == "/api/tracks":
                     ids = [x.strip().upper() for x in q.get("ids", [""])[0].split(",") if x.strip()]
+                    bb = q.get("bbox", [None])[0]
                     if not ids:
-                        rows = c.execute("SELECT DISTINCT dev FROM pts WHERE t>=? AND t<=?", (max(frm, since), to)).fetchall()
+                        # only aircraft that were inside the box: the recorder covers several regions, and
+                        # reading every aircraft of the day first made replay slow and could cut off local ones
+                        if bb:
+                            s_, w_, n_, e_ = (round(float(x) * 1e5) for x in bb.split(","))
+                            rows = c.execute("SELECT dev, COUNT(*) n FROM pts WHERE t>=? AND t<=? AND lat BETWEEN ? AND ? "
+                                             "AND lon BETWEEN ? AND ? GROUP BY dev ORDER BY n DESC",
+                                             (max(frm, since), to, s_, n_, w_, e_)).fetchall()
+                        else:
+                            rows = c.execute("SELECT DISTINCT dev FROM pts WHERE t>=? AND t<=?", (max(frm, since), to)).fetchall()
                         ids = [r[0] for r in rows]
                     ids = ids[:300]
-                    bb = q.get("bbox", [None])[0]
                     out = track_query(c, ids, frm, to, since, step)
                     if bb:
                         s, w, n, e = (float(x) for x in bb.split(","))
