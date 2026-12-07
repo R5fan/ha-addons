@@ -3,14 +3,14 @@ APRS feed in SQLite and serves them over a small HTTP API.
 
 Stdlib only, so the add-on needs nothing beyond python3.
 """
-import base64, calendar, gzip, hashlib, json, math, os, re, socket, sqlite3, ssl, struct, threading, time, traceback, zlib
+import base64, calendar, gzip, hashlib, json, math, os, queue, re, resource, socket, sqlite3, ssl, struct, sys, threading, time, traceback, zlib
 import xml.etree.ElementTree as ET
 import urllib.request
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.5.3"
+VERSION = "0.5.4"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -60,6 +60,53 @@ def db_connect():
     c.execute("PRAGMA journal_mode=WAL")
     c.execute("PRAGMA synchronous=NORMAL")
     return c
+
+
+# A small pool of shared connections for the web API and the background jobs. Opening and closing a
+# connection per request leaks file descriptors: SQLite keeps the descriptor of a closed connection
+# open while another connection in the process holds a lock on the same file, and with the recorder's
+# long-lived connections that is always the case. The pool also caps how many requests query at once.
+POOL_N = 8
+POOL = queue.LifoQueue()
+POOL_MADE = [0]
+POOL_LOCK = threading.Lock()
+
+
+def pool_get(wait=30):
+    try:
+        return POOL.get_nowait()
+    except queue.Empty:
+        pass
+    with POOL_LOCK:
+        if POOL_MADE[0] < POOL_N:
+            POOL_MADE[0] += 1
+            make = True
+        else:
+            make = False
+    if make:
+        try:
+            c = sqlite3.connect(DB, timeout=30, check_same_thread=False)
+            c.execute("PRAGMA synchronous=NORMAL")
+            return c
+        except Exception:
+            with POOL_LOCK:
+                POOL_MADE[0] -= 1
+            raise
+    return POOL.get(timeout=wait)
+
+
+def pool_put(c):
+    try:
+        if c.in_transaction:
+            c.rollback()
+        POOL.put(c)
+    except Exception:
+        try:
+            c.close()
+        except Exception:
+            pass
+        with POOL_LOCK:
+            POOL_MADE[0] -= 1
 
 
 def db_init():
@@ -156,11 +203,13 @@ def ddb_loop():
                     continue
                 rows.append((dev, x.get("registration", ""), x.get("cn", ""), x.get("aircraft_model", ""),
                              1 if x.get("tracked", "Y") == "Y" else 0, 1 if x.get("identified", "Y") == "Y" else 0))
-            c = db_connect()
-            c.execute("DELETE FROM ddb")
-            c.executemany("INSERT OR REPLACE INTO ddb VALUES(?,?,?,?,?,?)", rows)
-            c.commit()
-            c.close()
+            c = pool_get()
+            try:
+                c.execute("DELETE FROM ddb")
+                c.executemany("INSERT OR REPLACE INTO ddb VALUES(?,?,?,?,?,?)", rows)
+                c.commit()
+            finally:
+                pool_put(c)
             ddb_reload()
             log(f"device database: {len(rows)} devices")
             time.sleep(86400)
@@ -171,13 +220,15 @@ def ddb_loop():
 
 
 def ddb_reload():
-    c = db_connect()
+    c = pool_get()
     nt, dd = set(), {}
-    for dev, reg, cn, model, tr, ide in c.execute("SELECT * FROM ddb"):
-        if not tr:
-            nt.add(dev)
-        dd[dev] = (reg, cn, model, ide)
-    c.close()
+    try:
+        for dev, reg, cn, model, tr, ide in c.execute("SELECT * FROM ddb").fetchall():
+            if not tr:
+                nt.add(dev)
+            dd[dev] = (reg, cn, model, ide)
+    finally:
+        pool_put(c)
     NOTRACK.clear(); NOTRACK.update(nt)
     DDB.clear(); DDB.update(dd)
     STATE["ddb_devices"] = len(dd)
@@ -290,6 +341,13 @@ def aprs_loop():
             log("APRS connection closed")
         except Exception as e:
             log("APRS error:", e)
+        finally:
+            for x in (locals().get("f"), locals().get("s")):
+                try:
+                    x and x.close()
+                except Exception:
+                    pass
+            f = s = None
         STATE["connected"] = False
         time.sleep(delay)
         delay = min(delay * 2, 300)
@@ -351,6 +409,7 @@ STATUS_HTML = """<!doctype html><meta name=viewport content="width=device-width"
 
 class H(BaseHTTPRequestHandler):
     server_version = "ogn-tracks/" + VERSION
+    timeout = 30   # drop connections that stall, so they don't pile up
 
     def log_message(self, *a):
         pass
@@ -396,7 +455,7 @@ class H(BaseHTTPRequestHandler):
             name = share_name(body.get("share"))
             if not name:
                 return self.send(400, {"error": "not a MapShare link or name"})
-            c = db_connect()
+            c = pool_get()
             try:
                 if body.get("remove"):
                     dev = share_dev(name)
@@ -415,7 +474,7 @@ class H(BaseHTTPRequestHandler):
                     return self.send(400, {"error": str(e)})
                 return self.send(200, {"ok": True, "name": name, "dev": dev, "label": label, "points_24h": npts})
             finally:
-                c.close()
+                pool_put(c)
         except Exception as e:
             traceback.print_exc()
             return self.send(500, {"error": str(e)})
@@ -430,14 +489,17 @@ class H(BaseHTTPRequestHandler):
             step = qint(q, "step", 0)
             if path == "/":
                 return self.send(200, STATUS_HTML, "text/html; charset=utf-8")
-            c = db_connect()
+            try:
+                c = pool_get()
+            except queue.Empty:
+                return self.send(503, {"error": "busy, try again"})
             try:
                 if path == "/api/status":
                     day0 = now - 86400000
                     n_ac, n_pts = c.execute("SELECT COUNT(DISTINCT dev), COUNT(*) FROM pts WHERE t>?", (day0,)).fetchone()
                     return self.send(200, dict(STATE, ok=True, version=VERSION, now=now,
                                                regions=[list(r) for r in OPT["regions"]],
-                                               aircraft_24h=n_ac, points_24h=n_pts,
+                                               aircraft_24h=n_ac, points_24h=n_pts, fds=fd_count(), rss_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024),
                                                db_mb=round(os.path.getsize(DB) / 1e6, 1) if os.path.exists(DB) else 0))
                 if path == "/api/convek":
                     with CVK_LOCK:
@@ -490,7 +552,7 @@ class H(BaseHTTPRequestHandler):
                                      {"Content-Disposition": f'attachment; filename="{dev}.igc"'})
                 return self.send(404, {"error": "not found"})
             finally:
-                c.close()
+                pool_put(c)
         except Exception as e:
             traceback.print_exc()
             try:
@@ -623,7 +685,11 @@ def sensor_loop():
     time.sleep(60)
     while True:
         try:
-            c = db_connect(); ha_update(c); c.close()
+            c = pool_get()
+            try:
+                ha_update(c)
+            finally:
+                pool_put(c)
         except Exception:
             traceback.print_exc()
         time.sleep(300)
@@ -632,9 +698,9 @@ def sensor_loop():
 def stats_loop():
     time.sleep(90)
     salt = _salt()
+    c = db_connect()   # one long-lived connection (see the note at the pool)
     while True:
         try:
-            c = db_connect()
             row = c.execute("SELECT MIN(t) FROM pts").fetchone()
             if row and row[0]:
                 done = {d for (d,) in c.execute("SELECT day FROM stat_days")}
@@ -650,8 +716,11 @@ def stats_loop():
                     snapshots(c, lastday)
                 if new:
                     ha_update(c)
-            c.close()
         except Exception:
+            try:
+                c.rollback()
+            except Exception:
+                pass
             STATE["errors"] += 1
             traceback.print_exc()
         time.sleep(3600)
@@ -1020,11 +1089,39 @@ def convek_loop():
         time.sleep(120)
 
 
+def fd_count():
+    try:
+        return len(os.listdir("/proc/self/fd"))
+    except Exception:
+        return -1
+
+
+def fd_watchdog():
+    """Safety net: if file descriptors still pile up, restart the server process in place
+    instead of ending up unable to open the database."""
+    soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    while True:
+        time.sleep(60)
+        n = fd_count()
+        STATE["fds"] = n
+        STATE["threads"] = threading.active_count()
+        if soft > 0 and n > soft * 0.7:
+            log(f"{n} open files (limit {soft}); restarting the server")
+            os.execv(sys.executable, [sys.executable] + sys.argv)
+
+
 def main():
-    log(f"OGN Track Recorder {VERSION}; regions {OPT['regions']}; types {sorted(OPT['aircraft_types'])}")
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        want = 8192 if hard == resource.RLIM_INFINITY else min(hard, 8192)
+        if soft != resource.RLIM_INFINITY and soft < want:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
+    except Exception:
+        pass
+    log(f"OGN Track Recorder {VERSION}; regions {OPT['regions']}; types {sorted(OPT['aircraft_types'])}; open file limit {resource.getrlimit(resource.RLIMIT_NOFILE)[0]}")
     db_init()
     ddb_reload()
-    for fn in (flusher, ddb_loop, aprs_loop, convek_loop, mapshare_loop, stats_loop, sensor_loop):
+    for fn in (flusher, ddb_loop, aprs_loop, convek_loop, mapshare_loop, stats_loop, sensor_loop, fd_watchdog):
         threading.Thread(target=fn, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), H)
     if OPT["ssl"]:

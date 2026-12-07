@@ -36,3 +36,7 @@
 
 ## 0.5.3
 - Fix: Home Assistant sensors now find the Supervisor token (it was hidden from the server by the container's startup system).
+
+## 0.5.4
+- Fix: after a day or so the add-on could run out of open files ("unable to open database file", "No file descriptors available") and stop answering, so Glidar said it couldn't reach the track server. The web API and background jobs now share a small pool of database connections instead of opening one per request, stalled connections are dropped after 30 s, the APRS socket is closed on every reconnect, and the open-file limit is raised.
+- Safety net: if open files still pile up, the server restarts itself in place. `/api/status` now shows `fds`, `rss_mb` (open files, memory) for diagnosis.
