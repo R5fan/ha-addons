@@ -10,7 +10,7 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -423,12 +423,32 @@ STATUS_HTML = """<!doctype html><meta name=viewport content="width=device-width"
 <script>fetch('api/status').then(r=>r.json()).then(s=>{document.getElementById('t').innerHTML=Object.entries(s).map(([k,v])=>`<tr><td>${k}<td>${typeof v==='object'?JSON.stringify(v):v}`).join('')})</script>"""
 
 
+STATS_CACHE = {}   # /api/stats query -> (json bytes, gzip bytes); cleared when a new day is added
+
+
 class H(BaseHTTPRequestHandler):
     server_version = "ogn-tracks/" + VERSION
     timeout = 30   # drop connections that stall, so they don't pile up
 
     def log_message(self, *a):
         pass
+
+    def send_cached(self, hit):
+        raw, gz = hit
+        use = "gzip" in self.headers.get("Accept-Encoding", "")
+        body = gz if use else raw
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Access-Control-Allow-Origin", OPT["cors_origin"])
+        self.send_header("Cache-Control", "no-store")
+        if use:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def send(self, code, body, ctype="application/json", extra=None):
         if isinstance(body, (dict, list)):
@@ -522,6 +542,12 @@ class H(BaseHTTPRequestHandler):
                         return self.send(200, CVK if CVK.get("fields") else {"ok": False, "errors": CVK.get("errors", []), "bbox": OPT["convek_bbox"],
                                                                              "reason": "no forecast yet" if OPT["convek_key"] else "no API key configured"})
                 if path == "/api/stats":
+                    # the statistics change once a day, but every Glidar page load asks for them: keep the
+                    # finished (compressed) answer instead of rebuilding several MB of JSON each time
+                    ck = (self.path.split("?", 1) + [""])[1]
+                    hit = STATS_CACHE.get(ck)
+                    if hit:
+                        return self.send_cached(hit)
                     bb = [float(v) for v in (q.get("bbox", ["-90,-180,90,180"])[0]).split(",")]
                     ex = [d for d in (q.get("exclude", [""])[0]).split(",") if re.fullmatch(r"\d{4}-\d\d-\d\d", d)]
                     exs = ",".join("?" * len(ex)) or "''"
@@ -532,7 +558,12 @@ class H(BaseHTTPRequestHandler):
                                    (int(bb[0] * 100), int(bb[2] * 100), int(bb[1] * 100), int(bb[3] * 100), *ex)).fetchall()
                     nt = [d for (d,) in c.execute("SELECT DISTINCT day FROM stat_vis2 WHERE m=0")]
                     # visits: [month, ci, cj, mask of local half hours (bit k = k*30 min, 0 = unknown), flights]
-                    return self.send(200, {"days": days, "climbs": cl, "visits": vi, "cell": 0.01, "notime": nt, "v": 2})
+                    raw = json.dumps({"days": days, "climbs": cl, "visits": vi, "cell": 0.01, "notime": nt, "v": 2}, separators=(",", ":")).encode()
+                    hit = (raw, gzip.compress(raw, 6))
+                    if len(STATS_CACHE) >= 16:
+                        STATS_CACHE.pop(next(iter(STATS_CACHE)))
+                    STATS_CACHE[ck] = hit
+                    return self.send_cached(hit)
                 if path == "/api/mapshare":
                     rows = c.execute("SELECT name,dev,label,model,last_t,last_poll,err FROM shares ORDER BY name").fetchall()
                     return self.send(200, {"shares": [dict(zip(("name", "dev", "label", "model", "last_t", "last_poll", "err"), r)) for r in rows]})
@@ -748,6 +779,7 @@ def stats_loop():
                 if lastday:
                     snapshots(c, lastday)
                 if new:
+                    STATS_CACHE.clear()
                     ha_update(c)
         except Exception:
             try:
@@ -806,9 +838,10 @@ def ha_state(entity, state, attrs):
 
 def ha_update(c):
     now = int(time.time() * 1000)
-    live = c.execute("SELECT COUNT(DISTINCT p.dev) FROM pts p JOIN ac a ON a.dev=p.dev WHERE a.typ=1 AND p.t>?", (now - 300000,)).fetchone()[0]
+    # ac.last is set whenever an aircraft's points are written (every 15 s), so these need no scan of the points
+    live = c.execute("SELECT COUNT(*) FROM ac WHERE typ=1 AND last>?", (now - 300000,)).fetchone()[0]
     today0 = calendar.timegm(time.strptime(time.strftime("%Y-%m-%d", time.gmtime()), "%Y-%m-%d")) * 1000
-    seen = c.execute("SELECT COUNT(DISTINCT p.dev) FROM pts p JOIN ac a ON a.dev=p.dev WHERE a.typ=1 AND p.t>=?", (today0,)).fetchone()[0]
+    seen = c.execute("SELECT COUNT(*) FROM ac WHERE typ=1 AND last>=?", (today0,)).fetchone()[0]
     last = c.execute("SELECT day,flights FROM stat_days ORDER BY day DESC LIMIT 1").fetchone()
     lastcl = c.execute("SELECT COUNT(*),AVG(rate),MAX(rate) FROM stat_climbs WHERE day=?", (last[0],)).fetchone() if last else (0, None, None)
     tot = c.execute("SELECT COUNT(*),COALESCE(SUM(flights),0) FROM stat_days").fetchone()

@@ -48,3 +48,7 @@
 - New: ADS-B. Gliders whose transponder sends ADS-B (or that receivers can place by multilateration) are taken from the free adsb.lol network every 20 s and stored like OGN points, under their ICAO address. Many gliders use that address as their FLARM ID too, so the points fill gaps in the same track. Only gliders are kept: ADS-B category "glider", or an address the OGN device database lists as a glider. Owners who chose "no tracking" in the OGN database are skipped. Glidar shows an ADS-B position live only where OGN has nothing recent.
 - Coverage depends on adsb.lol receivers: good in Europe, none in Namibia at the moment.
 - Options `adsb` (on/off) and `adsb_poll_s`. `/api/status` shows `adsb_polls`, `adsb_points`, `adsb_gliders_now`, `adsb_error`.
+
+## 0.6.1
+- Less CPU: every Glidar page load asks for the thermal statistics, and each time the server rebuilt several MB of JSON from the database (about 3 seconds of work on a Raspberry Pi-class machine). The finished answer is now kept and reused until the next day's statistics are added.
+- The Home Assistant sensors for gliders now and today no longer scan all of today's points every 5 minutes.
