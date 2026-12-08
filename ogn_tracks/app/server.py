@@ -10,7 +10,7 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.5.5"
+VERSION = "0.6.0"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -26,7 +26,8 @@ DEFAULTS = {"regions": ["-23.43,18.27,500", "51.0,4.8,300"], "aircraft_types": [
             "convek_fields": ["wstar_ms", "cloudbase_agl_ft", "convergence_ms"],
             "convek_times_utc": ["10:00", "12:00", "14:00"], "convek_refresh_utc": ["05:30", "10:30"],
             "mapshare": [], "mapshare_poll_s": 120, "mapshare_max": 50,
-            "ha_sensors": True, "snapshots": True, "glidar_url": "https://glidar.org"}
+            "ha_sensors": True, "snapshots": True, "glidar_url": "https://glidar.org",
+            "adsb": True, "adsb_poll_s": 20, "adsb_url": "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}"}
 
 
 def log(*a):
@@ -51,7 +52,8 @@ def load_opts():
 
 OPT = load_opts()
 STATE = {"connected": False, "since": None, "lines": 0, "positions": 0, "stored": 0,
-         "last_rx": None, "ddb_devices": 0, "errors": 0}
+         "last_rx": None, "ddb_devices": 0, "errors": 0,
+         "adsb_polls": 0, "adsb_points": 0, "adsb_gliders_now": 0, "adsb_error": None}
 
 # ---------------- storage ----------------
 
@@ -138,6 +140,10 @@ def db_init():
             else:
                 c.execute("INSERT OR REPLACE INTO stat_vis2 SELECT day,ci,cj,0,n FROM stat_visits WHERE day=?", (day,))
         c.execute("DELETE FROM stat_visits")
+    try:
+        c.execute("ALTER TABLE ddb ADD COLUMN atype INTEGER")   # 0.6.0: aircraft type, to recognise gliders in ADS-B
+    except sqlite3.OperationalError:
+        pass
     c.commit()
     c.close()
 
@@ -158,6 +164,7 @@ ACT = {}          # dev -> type (pending upsert)
 LAST = {}         # dev -> (t, lat, lon) last stored
 NOTRACK = set()   # devices that opted out in the DDB
 DDB = {}          # dev -> (reg, cn, model, identified)
+GLIDERS = set()   # devices the DDB lists as glider / motor glider (aircraft_type 1)
 
 
 def flusher():
@@ -201,12 +208,16 @@ def ddb_loop():
                 dev = x.get("device_id", "").upper()
                 if not dev:
                     continue
+                try:
+                    at = int(x.get("aircraft_type") or 0)
+                except (TypeError, ValueError):
+                    at = 0
                 rows.append((dev, x.get("registration", ""), x.get("cn", ""), x.get("aircraft_model", ""),
-                             1 if x.get("tracked", "Y") == "Y" else 0, 1 if x.get("identified", "Y") == "Y" else 0))
+                             1 if x.get("tracked", "Y") == "Y" else 0, 1 if x.get("identified", "Y") == "Y" else 0, at))
             c = pool_get()
             try:
                 c.execute("DELETE FROM ddb")
-                c.executemany("INSERT OR REPLACE INTO ddb VALUES(?,?,?,?,?,?)", rows)
+                c.executemany("INSERT OR REPLACE INTO ddb(dev,reg,cn,model,tracked,identified,atype) VALUES(?,?,?,?,?,?,?)", rows)
                 c.commit()
             finally:
                 pool_put(c)
@@ -221,16 +232,19 @@ def ddb_loop():
 
 def ddb_reload():
     c = pool_get()
-    nt, dd = set(), {}
+    nt, dd, gl = set(), {}, set()
     try:
-        for dev, reg, cn, model, tr, ide in c.execute("SELECT * FROM ddb").fetchall():
+        for dev, reg, cn, model, tr, ide, at in c.execute("SELECT dev,reg,cn,model,tracked,identified,atype FROM ddb").fetchall():
             if not tr:
                 nt.add(dev)
+            if at == 1:
+                gl.add(dev)
             dd[dev] = (reg, cn, model, ide)
     finally:
         pool_put(c)
     NOTRACK.clear(); NOTRACK.update(nt)
     DDB.clear(); DDB.update(dd)
+    GLIDERS.clear(); GLIDERS.update(gl)
     STATE["ddb_devices"] = len(dd)
 
 # ---------------- APRS ----------------
@@ -380,6 +394,8 @@ def track_query(c, devs, frm, to, since, step):
         rec = {"y": typ[0] if typ else None, "p": pts}
         if d and d[3]:
             rec.update(r=d[0], c=d[1], m=d[2])
+        elif dev in ADSB_META and ADSB_META[dev][0]:
+            rec.update(r=ADSB_META[dev][0], m=ADSB_META[dev][1])
         sm = SHARE_META.get(dev)
         if sm:
             rec.update(y=1, r=sm[0], m=sm[1], src="inreach")
@@ -527,6 +543,15 @@ class H(BaseHTTPRequestHandler):
                         rows = c.execute("SELECT t,lat,lon,alt FROM pts WHERE dev=? AND t>? ORDER BY t DESC LIMIT 2", (dev, now - age)).fetchall()
                         if rows:
                             out[dev] = {"y": 1, "r": label, "m": model, "src": "inreach", "p": [[t, la / 1e5, lo / 1e5, al] for t, la, lo, al in reversed(rows)]}
+                    for dev, ts in list(ADSB_SEEN.items()):
+                        if ts < now - age or dev in out:
+                            continue
+                        rows = c.execute("SELECT t,lat,lon,alt FROM pts WHERE dev=? AND t>? ORDER BY t DESC LIMIT 3", (dev, now - age)).fetchall()
+                        if rows:
+                            d, am = DDB.get(dev), ADSB_META.get(dev, ("", ""))
+                            out[dev] = {"y": 1, "r": (d[0] if d and d[3] else "") or am[0], "c": d[1] if d and d[3] else "",
+                                        "m": (d[2] if d else "") or am[1], "src": "adsb", "adsb_t": ts,
+                                        "p": [[t, la / 1e5, lo / 1e5, al] for t, la, lo, al in reversed(rows)]}
                     return self.send(200, {"now": now, "ac": out})
                 if path == "/api/tracks":
                     ids = [x.strip().upper() for x in q.get("ids", [""])[0].split(",") if x.strip()]
@@ -1003,6 +1028,81 @@ def mapshare_loop():
         time.sleep(max(30, int(OPT.get("mapshare_poll_s", 120))))
 
 
+# ---------------- ADS-B (adsb.lol) ----------------
+# Gliders with a transponder that sends ADS-B (or that receivers can place by multilateration) are picked up
+# from the open adsb.lol network and stored like OGN points, under their ICAO address. Many gliders use that
+# same address as their FLARM ID, so the points join the OGN track; Glidar shows an ADS-B position only where
+# OGN has nothing recent. Only gliders: ADS-B category B1, or an address the OGN database lists as a glider.
+ADSB_SEEN = {}    # dev -> time (ms) of the last ADS-B position
+ADSB_META = {}    # dev -> (registration, ICAO type) from the ADS-B data
+
+
+def adsb_poll(now_ms):
+    n_new, live = 0, 0
+    for la, lo, km in OPT["regions"]:
+        nm = max(10, min(250, round(km / 1.852)))
+        url = OPT["adsb_url"].format(lat=f"{la:.3f}", lon=f"{lo:.3f}", nm=nm)
+        req = urllib.request.Request(url, headers={"User-Agent": "ogn-track-recorder/" + VERSION + " (glidar.org)"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            d = json.load(r)
+        for a in d.get("ac") or []:
+            hx = str(a.get("hex") or "").upper()
+            if not re.fullmatch(r"[0-9A-F]{6}", hx) or a.get("lat") is None or a.get("lon") is None:
+                continue
+            if not (a.get("category") == "B1" or hx in GLIDERS) or hx in NOTRACK:
+                continue
+            if a.get("alt_baro") == "ground":
+                continue
+            sp = a.get("seen_pos", a.get("seen", 0)) or 0
+            if sp > 30:
+                continue
+            ft = a.get("alt_geom") if isinstance(a.get("alt_geom"), (int, float)) else a.get("alt_baro")
+            if not isinstance(ft, (int, float)):
+                continue
+            lat, lon = float(a["lat"]), float(a["lon"])
+            if not in_regions(lat, lon):
+                continue
+            t = int(now_ms - sp * 1000)
+            live += 1
+            ADSB_META[hx] = ((a.get("r") or "").strip(), (a.get("t") or "").strip())
+            ADSB_SEEN[hx] = max(ADSB_SEEN.get(hx, 0), t)
+            la5, lo5 = round(lat * 1e5), round(lon * 1e5)
+            l = LAST.get(hx)
+            if l and (t - l[0] < OPT["min_interval_s"] * 1000 or (l[1] == la5 and l[2] == lo5)):
+                continue
+            LAST[hx] = (t, la5, lo5)
+            with BUF_LOCK:
+                BUF.append((hx, t, la5, lo5, round(ft * 0.3048)))
+                ACT[hx] = 1
+            n_new += 1
+    return n_new, live
+
+
+def adsb_loop():
+    if not OPT.get("adsb"):
+        log("ADS-B: off")
+        return
+    log("ADS-B: polling", OPT["adsb_url"].split("/v2")[0], "every", OPT["adsb_poll_s"], "s")
+    fails = 0
+    while True:
+        try:
+            n, live = adsb_poll(time.time() * 1000)
+            STATE["adsb_polls"] += 1
+            STATE["adsb_points"] += n
+            STATE["adsb_gliders_now"] = live
+            STATE["adsb_error"] = None
+            fails = 0
+            cut = time.time() * 1000 - 86400000
+            for k in [k for k, v in ADSB_SEEN.items() if v < cut]:
+                ADSB_SEEN.pop(k, None)
+        except Exception as e:
+            fails += 1
+            STATE["adsb_error"] = str(e)[:200]
+            if fails in (1, 10) or fails % 100 == 0:
+                log("ADS-B:", e)
+        time.sleep(max(10, int(OPT.get("adsb_poll_s", 20))) * (1 if fails < 3 else 3))
+
+
 # ---------------- Convek soaring forecast (optional) ----------------
 CVK_FILE = os.path.join(DATA, "convek.json")
 CVK = {"ok": False}
@@ -1129,7 +1229,7 @@ def main():
     log(f"OGN Track Recorder {VERSION}; regions {OPT['regions']}; types {sorted(OPT['aircraft_types'])}; open file limit {resource.getrlimit(resource.RLIMIT_NOFILE)[0]}")
     db_init()
     ddb_reload()
-    for fn in (flusher, ddb_loop, aprs_loop, convek_loop, mapshare_loop, stats_loop, sensor_loop, fd_watchdog):
+    for fn in (flusher, ddb_loop, aprs_loop, adsb_loop, convek_loop, mapshare_loop, stats_loop, sensor_loop, fd_watchdog):
         threading.Thread(target=fn, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), H)
     if OPT["ssl"]:

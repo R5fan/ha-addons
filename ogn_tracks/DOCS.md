@@ -15,6 +15,8 @@ flight of the day, even if your phone only opened the map later.
 | `cors_origin` | `*` | Which websites may read the data. Set to `https://r5fan.github.io` to allow only your maps |
 | `ssl` | `false` | Serve HTTPS directly using certificates in `/ssl` (e.g. from the Let's Encrypt or DuckDNS add-on) |
 | `certfile` / `keyfile` | `fullchain.pem` / `privkey.pem` | Certificate file names inside `/ssl` |
+| `adsb` | `true` | Also record gliders from ADS-B (the free adsb.lol network), to fill gaps where OGN has no coverage |
+| `adsb_poll_s` | `20` | How often to ask adsb.lol, in seconds |
 
 Pilots who set "no tracking" in their FLARM or in the OGN device database are never stored. Registrations
 and competition numbers are only shown for devices that allow identification.

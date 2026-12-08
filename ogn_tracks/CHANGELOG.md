@@ -43,3 +43,8 @@
 
 ## 0.5.5
 - Faster replay: a request for one area (`bbox`) now only reads the aircraft that were inside that area. Before, it read every aircraft of the day from all regions first, which took up to a minute late in the day and could leave out local gliders once more than 300 aircraft had been recorded.
+
+## 0.6.0
+- New: ADS-B. Gliders whose transponder sends ADS-B (or that receivers can place by multilateration) are taken from the free adsb.lol network every 20 s and stored like OGN points, under their ICAO address. Many gliders use that address as their FLARM ID too, so the points fill gaps in the same track. Only gliders are kept: ADS-B category "glider", or an address the OGN device database lists as a glider. Owners who chose "no tracking" in the OGN database are skipped. Glidar shows an ADS-B position live only where OGN has nothing recent.
+- Coverage depends on adsb.lol receivers: good in Europe, none in Namibia at the moment.
+- Options `adsb` (on/off) and `adsb_poll_s`. `/api/status` shows `adsb_polls`, `adsb_points`, `adsb_gliders_now`, `adsb_error`.
