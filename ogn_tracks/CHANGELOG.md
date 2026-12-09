@@ -63,3 +63,6 @@
 ## 0.8.0
 - Tracker page at `/admin`: every inReach/SPOT tracker and phone with its last position and errors; add and remove trackers, and link each to a glider registration so its positions join that glider's OGN track. Optional `admin_key`.
 - 0.8.1: with `admin_key` set, removing a tracker needs the key, except from the browser that added it (it gets a token for that).
+
+## 0.8.2
+- `/api/origins`: which airfield each glider took off from today (nearest given field to its first positions, within 4 km), so Glidar can colour gliders by home field.

@@ -11,7 +11,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.8.1"
+VERSION = "0.8.2"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -498,6 +498,7 @@ load();setInterval(load,60000);
 """
 
 
+ORIG_CACHE = {}    # (day, fields) -> takeoff field per aircraft
 STATS_CACHE = {}   # /api/stats query -> (json bytes, gzip bytes); cleared when a new day is added
 
 
@@ -727,6 +728,44 @@ class H(BaseHTTPRequestHandler):
                                    "first": first, "last_t": last_t, "n": n})
                     return self.send(200, {"now": now, "shares": sh, "phones": ph, "max": int(OPT.get("mapshare_max", 50)),
                                            "key": bool(OPT.get("admin_key"))})
+                if path == "/api/origins":
+                    # which airfield each aircraft took off from today: the field nearest to its first positions of
+                    # the day (within 4 km). Glidar sends its list of fields; takeoffs don't change, so answers are kept.
+                    try:
+                        fl = [tuple(float(v) for v in f.split(",")[:2]) for f in q.get("fields", [""])[0].split(";") if f][:20]
+                    except ValueError:
+                        return self.send(400, {"error": "fields: lat,lon;lat,lon"})
+                    day = frm
+                    ck = (day, tuple(fl))
+                    cache = ORIG_CACHE.setdefault(ck, {"t": 0, "o": {}, "seen": set()})
+                    if len(ORIG_CACHE) > 8:
+                        ORIG_CACHE.pop(next(iter(ORIG_CACHE)))
+                    if now - cache["t"] > 60000 and fl:
+                        la0, la1 = min(f[0] for f in fl) - 0.5, max(f[0] for f in fl) + 0.5
+                        lo0, lo1 = min(f[1] for f in fl) - 0.6, max(f[1] for f in fl) + 0.6
+                        devs = [d for (d,) in c.execute("SELECT DISTINCT dev FROM pts WHERE t>=? AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?",
+                                                        (day, round(la0 * 1e5), round(la1 * 1e5), round(lo0 * 1e5), round(lo1 * 1e5)))]
+                        for dev in devs:
+                            if dev in cache["seen"]:
+                                continue
+                            rows = c.execute("SELECT t,lat,lon FROM pts WHERE dev=? AND t>=? ORDER BY t LIMIT 400", (dev, day)).fetchall()
+                            if not rows:
+                                continue
+                            t0 = rows[0][0]
+                            best, bd = None, 4.0
+                            for t, la, lo in rows:
+                                if t - t0 > 20 * 60000:
+                                    break
+                                for i, (fa, fo) in enumerate(fl):
+                                    d_ = hav(la / 1e5, lo / 1e5, fa, fo)
+                                    if d_ < bd:
+                                        best, bd = i, d_
+                            if best is not None:
+                                cache["o"][dev] = best
+                            if now - t0 > 20 * 60000 or best is not None:
+                                cache["seen"].add(dev)   # decided (or its first 20 min are over): no need to look again
+                        cache["t"] = now
+                    return self.send(200, {"now": now, "o": cache["o"]})
                 if path == "/api/mapshare":
                     rows = c.execute("SELECT name,dev,label,model,last_t,last_poll,err FROM shares ORDER BY name").fetchall()
                     return self.send(200, {"shares": [dict(zip(("name", "dev", "label", "model", "last_t", "last_poll", "err"), r)) for r in rows]})
