@@ -66,3 +66,6 @@
 
 ## 0.8.2
 - `/api/origins`: which airfield each glider took off from today (nearest given field to its first positions, within 4 km), so Glidar can colour gliders by home field.
+
+## 0.8.3
+- Tracker page in English, Dutch, German and French (language buttons; follows Glidar's language when opened from its menu).
