@@ -10,7 +10,7 @@ import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -27,7 +27,7 @@ DEFAULTS = {"regions": ["-23.43,18.27,500", "51.0,4.8,300"], "aircraft_types": [
             "convek_times_utc": ["10:00", "12:00", "14:00"], "convek_refresh_utc": ["05:30", "10:30"],
             "mapshare": [], "mapshare_poll_s": 120, "mapshare_max": 50,
             "ha_sensors": True, "snapshots": True, "glidar_url": "https://glidar.org",
-            "adsb": True, "adsb_poll_s": 20, "adsb_url": "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}"}
+            "adsb": True, "adsb_poll_s": 20, "phone": True, "phone_key": "", "adsb_url": "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}"}
 
 
 def log(*a):
@@ -129,6 +129,7 @@ def db_init():
     CREATE TABLE IF NOT EXISTS stat_vis2(day TEXT, ci INTEGER, cj INTEGER, m INTEGER, n INTEGER, PRIMARY KEY(day, ci, cj, m));
     CREATE TABLE IF NOT EXISTS shares(name TEXT PRIMARY KEY, pw TEXT, dev TEXT, label TEXT, model TEXT,
         added INTEGER, last_t INTEGER, last_poll INTEGER, err TEXT);
+    CREATE TABLE IF NOT EXISTS phones(id TEXT PRIMARY KEY, dev TEXT, label TEXT, first INTEGER, last_t INTEGER, n INTEGER);
     """)
     # 0.5.0: visits gained local half-hour masks. Recompute days whose points are still stored,
     # keep older days as all-day only (m=0).
@@ -399,6 +400,9 @@ def track_query(c, devs, frm, to, since, step):
         sm = SHARE_META.get(dev)
         if sm:
             rec.update(y=1, r=sm[0], m=sm[1], src="inreach")
+        pm = PHONE_META.get(dev)
+        if pm and not (d and d[3]):
+            rec.update(y=1, r=pm, m="Phone", src="phone")
         out[dev] = rec
     return out
 
@@ -421,6 +425,33 @@ STATUS_HTML = """<!doctype html><meta name=viewport content="width=device-width"
 <style>body{font:15px system-ui;margin:2em;max-width:40em}td{padding:.2em 1em .2em 0}</style>
 <h1>OGN Track Recorder</h1><table id=t></table>
 <script>fetch('api/status').then(r=>r.json()).then(s=>{document.getElementById('t').innerHTML=Object.entries(s).map(([k,v])=>`<tr><td>${k}<td>${typeof v==='object'?JSON.stringify(v):v}`).join('')})</script>"""
+
+
+PHONE_HTML = """<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Track your glider with your phone</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;margin:0 auto;padding:1.2em;max-width:38em;color:#13242e}h1{font-size:1.4em;margin:.2em 0 .6em}h2{font-size:1.1em;margin:1.4em 0 .3em}
+code{background:#eef2f4;padding:.15em .4em;border-radius:5px;word-break:break-all}table{border-collapse:collapse;width:100%}td{padding:.45em .5em;border-bottom:1px solid #dde3e6;vertical-align:top}td:first-child{color:#55646c;width:42%}
+.note{background:#fff7e0;border-radius:8px;padding:.7em .9em;margin:1em 0}button{font:inherit;padding:.3em .8em;margin-left:.4em;border-radius:6px;border:1px solid #9aa8af;background:#fff}</style>
+<h1>Track your glider with your phone</h1>
+<p>Where OGN has no receivers, your phone can fill the gaps. The free <b>Traccar Client</b> app sends your position in the background and keeps it while you have no mobile reception, sending it as soon as you do. Your track then shows on Glidar like an OGN track.</p>
+<h2>1. Install Traccar Client</h2>
+<p><a href="https://play.google.com/store/apps/details?id=org.traccar.client">Android (Google Play)</a> · <a href="https://apps.apple.com/app/traccar-client/id843156974">iPhone (App Store)</a></p>
+<h2>2. Enter these settings</h2>
+<table>
+<tr><td>Server URL</td><td><code id=u></code><button id=cp>Copy</button></td></tr>
+<tr><td>Device identifier</td><td>Your glider's <b>registration</b>, e.g. <code>D-KDTS</code>, or its FLARM ID. Then your phone's points join your glider's OGN track.</td></tr>
+<tr><td>Location accuracy</td><td>High</td></tr>
+<tr><td>Frequency (interval)</td><td><code>10</code> seconds</td></tr>
+<tr><td>Distance / angle</td><td><code>0</code></td></tr>
+<tr><td>Offline buffering</td><td>On</td></tr>
+<tr><td>Wake lock</td><td>On (Android)</td></tr>
+</table>
+<h2>3. Allow it to run in the background</h2>
+<p><b>Android:</b> location permission <i>Allow all the time</i>, and in the phone's battery settings set Traccar Client to <i>Unrestricted</i> (not optimised), or Android may stop it during the flight.</p>
+<p><b>iPhone:</b> location permission <i>Always</i> with <i>Precise location</i> on.</p>
+<p>Switch the service on before take-off and off after landing.</p>
+<div class=note>Positions are only kept inside the areas this server records, for the same time as OGN tracks. Use about 1 MB of mobile data per flight hour; a power bank helps on long flights.</div>
+<script>const u=location.origin+'/api/phone'+(KEY?'?key=…':'');document.getElementById('u').textContent=u;document.getElementById('cp').onclick=()=>navigator.clipboard&&navigator.clipboard.writeText(u)</script>
+"""
 
 
 STATS_CACHE = {}   # /api/stats query -> (json bytes, gzip bytes); cleared when a new day is added
@@ -473,6 +504,15 @@ class H(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass  # the phone closed the page or lost signal before the answer arrived
 
+    def phone(self, q, body):
+        if not OPT.get("phone", True):
+            return self.send(403, {"error": "phone tracking is switched off on this server"})
+        try:
+            n, dev = phone_ingest(q, body)
+        except ValueError as e:
+            return self.send(400, {"error": str(e)})
+        return self.send(200, {"ok": True, "stored": n, "dev": dev})
+
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", OPT["cors_origin"])
@@ -483,7 +523,11 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            path = urlparse(self.path).path.rstrip("/")
+            u = urlparse(self.path)
+            path = u.path.rstrip("/")
+            if path in ("/api/phone", "/phone", ""):   # "" = server address entered without a path
+                n = int(self.headers.get("Content-Length") or 0)
+                return self.phone(parse_qs(u.query), self.rfile.read(min(n, 1 << 20)) if n else b"")
             if path != "/api/mapshare":
                 return self.send(404, {"error": "not found"})
             n = int(self.headers.get("Content-Length") or 0)
@@ -523,8 +567,12 @@ class H(BaseHTTPRequestHandler):
             now = int(time.time() * 1000)
             frm, to, since = qint(q, "from", now - 86400000), qint(q, "to", now + 3600000), qint(q, "since", -1)
             step = qint(q, "step", 0)
+            if path in ("/api/phone", "/phone", "/") and ("lat" in q or "latitude" in q):
+                return self.phone(q, b"")
             if path == "/":
                 return self.send(200, STATUS_HTML, "text/html; charset=utf-8")
+            if path == "/phone":
+                return self.send(200, PHONE_HTML.replace("KEY?", "true?" if OPT.get("phone_key") else "false?"), "text/html; charset=utf-8")
             try:
                 c = pool_get()
             except queue.Empty:
@@ -582,6 +630,16 @@ class H(BaseHTTPRequestHandler):
                             d, am = DDB.get(dev), ADSB_META.get(dev, ("", ""))
                             out[dev] = {"y": 1, "r": (d[0] if d and d[3] else "") or am[0], "c": d[1] if d and d[3] else "",
                                         "m": (d[2] if d else "") or am[1], "src": "adsb", "adsb_t": ts,
+                                        "p": [[t, la / 1e5, lo / 1e5, al] for t, la, lo, al in reversed(rows)]}
+                    for dev, ts in list(PHONE_LAST.items()):
+                        if ts < now - age or dev in out:
+                            continue
+                        rows = c.execute("SELECT t,lat,lon,alt FROM pts WHERE dev=? AND t>? ORDER BY t DESC LIMIT 3", (dev, now - age)).fetchall()
+                        if rows:
+                            d = DDB.get(dev)
+                            ok = d and d[3]
+                            out[dev] = {"y": 1, "r": (d[0] if ok else "") or PHONE_META.get(dev, ""), "c": d[1] if ok else "",
+                                        "m": (d[2] if d else "") or "Phone", "src": "phone", "phone_t": ts,
                                         "p": [[t, la / 1e5, lo / 1e5, al] for t, la, lo, al in reversed(rows)]}
                     return self.send(200, {"now": now, "ac": out})
                 if path == "/api/tracks":
@@ -962,6 +1020,153 @@ SHARE_META = {}   # dev -> (label, model)
 KML = "{http://www.opengis.net/kml/2.2}"
 
 
+# ---------------- Phones (Traccar Client) ----------------
+# Pilots can run the free Traccar Client app (Android, iPhone) as a tracker: it sends its GPS position in the
+# background and keeps positions while there is no mobile reception, sending them later. Both of its formats
+# are understood: the classic OsmAnd one (?id=..&lat=..&lon=..&timestamp=..&altitude=..) and the JSON body of
+# newer versions ({"device_id":..,"location":{"timestamp":..,"coords":{..}}}, also a list of locations).
+# The device identifier the pilot enters decides where the points go: a FLARM/OGN ID or a registration that the
+# OGN database knows joins that glider's OGN track; anything else becomes its own track under that name.
+PHONE_META = {}   # dev -> label, for phones not matched to an OGN glider
+PHONE_LAST = {}   # dev -> time (ms) of the newest phone position
+PHONE_IDS = {}    # identifier (lower case) -> dev
+PHONE_LOCK = threading.Lock()
+REG_IDX = {"n": -1, "m": {}}
+
+
+def _regkey(x):
+    return re.sub(r"[^A-Z0-9]", "", str(x or "").upper())
+
+
+def phone_dev(ident):
+    k = ident.strip().lower()
+    if k in PHONE_IDS:
+        return PHONE_IDS[k]
+    dev = None
+    if re.fullmatch(r"[0-9a-f]{6}", k) and k.upper() in DDB and k.upper() not in NOTRACK:
+        dev = k.upper()
+    else:
+        if REG_IDX["n"] != len(DDB):
+            m = {}
+            for dv, d in DDB.items():
+                rk = _regkey(d[0])
+                if len(rk) >= 4 and dv not in NOTRACK:
+                    m.setdefault(rk, []).append(dv)
+            REG_IDX.update(n=len(DDB), m=m)
+        cands = REG_IDX["m"].get(_regkey(ident), [])
+        if len(cands) == 1:
+            dev = cands[0]
+        elif cands:   # several devices registered to this glider: the one heard most recently
+            c = pool_get()
+            try:
+                q = ",".join("?" * len(cands))
+                r = c.execute(f"SELECT dev FROM ac WHERE dev IN ({q}) ORDER BY last DESC LIMIT 1", cands).fetchone()
+            finally:
+                pool_put(c)
+            dev = r[0] if r else cands[0]
+    if not dev:
+        dev = hashlib.sha1(("phone:" + k).encode()).hexdigest()[:6].upper()
+        PHONE_META[dev] = ident.strip()[:40]
+    PHONE_IDS[k] = dev
+    return dev
+
+
+def _num(v):
+    try:
+        x = float(v)
+        return x if math.isfinite(x) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _when(v, now):
+    if v is None or v == "":
+        return now
+    x = _num(v)
+    if x is not None:
+        return int(x * 1000) if x < 1e11 else int(x)   # seconds or milliseconds
+    s = str(v).strip().replace("Z", "+00:00")
+    try:
+        import datetime
+        dt = datetime.datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return int(dt.timestamp() * 1000)
+    except ValueError:
+        return None
+
+
+def phone_ingest(q, body):
+    g = lambda k: (q.get(k) or [None])[0]
+    pts, ident, key = [], g("id") or g("deviceid") or g("device_id"), g("key")
+    if g("lat") is not None or g("latitude") is not None:
+        pts.append((g("timestamp"), g("lat") or g("latitude"), g("lon") or g("longitude"), g("altitude"), g("accuracy")))
+    if body:
+        try:
+            j = json.loads(body)
+        except ValueError:
+            j = None
+            f = parse_qs(body.decode("utf-8", "replace"))
+            if f:
+                return phone_ingest({**q, **f}, b"")
+        if isinstance(j, dict):
+            ident = ident or j.get("device_id") or j.get("id")
+            key = key or j.get("key")
+            locs = j.get("location", j.get("locations"))
+            for L in (locs if isinstance(locs, list) else [locs] if locs else []):
+                if not isinstance(L, dict):
+                    continue
+                co = L.get("coords") or L
+                pts.append((L.get("timestamp"), co.get("latitude"), co.get("longitude"), co.get("altitude"), co.get("accuracy")))
+    if OPT.get("phone_key") and str(key or "") != str(OPT["phone_key"]):
+        raise ValueError("wrong or missing key")
+    ident = str(ident or "").strip()
+    if not re.fullmatch(r"[\w .:+-]{2,40}", ident):
+        raise ValueError("missing or unusable device identifier")
+    if not pts:
+        raise ValueError("no position")
+    now = int(time.time() * 1000)
+    with PHONE_LOCK:
+        dev = phone_dev(ident)
+    rows = []
+    for t, la, lo, al, acc in pts[:2000]:
+        t, la, lo, al, acc = _when(t, now), _num(la), _num(lo), _num(al), _num(acc)
+        if t is None or la is None or lo is None or not (-90 <= la <= 90 and -180 <= lo <= 180) or (la == 0 and lo == 0):
+            continue
+        if acc is not None and acc > 150:          # a rough network fix, not GPS
+            continue
+        if t > now + 60000 or t < now - 3 * 86400000 or not in_regions(la, lo):
+            continue
+        rows.append((dev, t, round(la * 1e5), round(lo * 1e5), round(al if al is not None else 0)))
+    if rows:
+        with BUF_LOCK:
+            BUF.extend(rows)
+            ACT[dev] = 1
+        newest = max(r[1] for r in rows)
+        PHONE_LAST[dev] = max(PHONE_LAST.get(dev, 0), newest)
+        STATE["phone_points"] = STATE.get("phone_points", 0) + len(rows)
+        c = pool_get()
+        try:
+            c.execute("INSERT INTO phones VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET dev=excluded.dev,label=excluded.label,"
+                      "last_t=MAX(phones.last_t,excluded.last_t),n=phones.n+excluded.n",
+                      (ident.lower(), dev, ident, now, newest, len(rows)))
+            c.commit()
+        finally:
+            pool_put(c)
+    return len(rows), dev
+
+
+def phones_load():
+    c = pool_get()
+    try:
+        for i, dev, label, lt in c.execute("SELECT id,dev,label,last_t FROM phones").fetchall():
+            if not DDB.get(dev):
+                PHONE_META[dev] = label
+            PHONE_LAST[dev] = lt or 0
+    finally:
+        pool_put(c)
+
+
 def share_name(x):
     x = (x or "").strip()
     m = re.search(r"share\.garmin\.com/(?:Feed/Share/)?([A-Za-z0-9_.-]{2,60})", x)
@@ -1262,6 +1467,7 @@ def main():
     log(f"OGN Track Recorder {VERSION}; regions {OPT['regions']}; types {sorted(OPT['aircraft_types'])}; open file limit {resource.getrlimit(resource.RLIMIT_NOFILE)[0]}")
     db_init()
     ddb_reload()
+    phones_load()
     for fn in (flusher, ddb_loop, aprs_loop, adsb_loop, convek_loop, mapshare_loop, stats_loop, sensor_loop, fd_watchdog):
         threading.Thread(target=fn, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), H)

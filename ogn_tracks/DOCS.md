@@ -17,6 +17,8 @@ flight of the day, even if your phone only opened the map later.
 | `certfile` / `keyfile` | `fullchain.pem` / `privkey.pem` | Certificate file names inside `/ssl` |
 | `adsb` | `true` | Also record gliders from ADS-B (the free adsb.lol network), to fill gaps where OGN has no coverage |
 | `adsb_poll_s` | `20` | How often to ask adsb.lol, in seconds |
+| `phone` | `true` | Accept positions from pilots' phones running Traccar Client (see below) |
+| `phone_key` | empty | Optional: if set, phones must add `?key=…` to the server URL |
 
 Pilots who set "no tracking" in their FLARM or in the OGN device database are never stored. Registrations
 and competition numbers are only shown for devices that allow identification.
@@ -53,3 +55,14 @@ The address is remembered on that device. Use `?trk=off` to forget it.
 | `/api/igc/DDA5BA?from=<ms>` | One aircraft as an IGC file (OGN data, not a signed flight recorder file) |
 
 Times are Unix milliseconds. IDs are the 6-character FLARM/OGN address.
+
+
+## Phones as trackers (Traccar Client)
+
+Where OGN has no receivers, a pilot's phone can fill the gaps. The free Traccar Client app (Android, iPhone)
+sends its GPS position in the background and keeps positions while there is no mobile reception, sending them
+when there is. Pilots set the app's server URL to `https://<your track server>/api/phone` and the device
+identifier to their glider's registration or FLARM ID: the phone points then join that glider's OGN track.
+Any other identifier gets a track of its own under that name. A setup page for pilots is at `/phone`.
+
+Only positions inside your `regions`, at most 3 days old and with GPS accuracy better than 150 m are kept.

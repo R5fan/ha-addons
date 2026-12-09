@@ -52,3 +52,6 @@
 ## 0.6.1
 - Less CPU: every Glidar page load asks for the thermal statistics, and each time the server rebuilt several MB of JSON from the database (about 3 seconds of work on a Raspberry Pi-class machine). The finished answer is now kept and reused until the next day's statistics are added.
 - The Home Assistant sensors for gliders now and today no longer scan all of today's points every 5 minutes.
+
+## 0.7.0
+- Pilots' phones as trackers: positions from the free Traccar Client app (classic and new formats) at `/api/phone`, joined to the glider's OGN track by registration or FLARM ID; positions stored while offline arrive later and fill the gap. Setup page for pilots at `/phone`. New options `phone` and `phone_key`.
