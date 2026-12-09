@@ -16,7 +16,7 @@ flight of the day, even if your phone only opened the map later.
 | `ssl` | `false` | Serve HTTPS directly using certificates in `/ssl` (e.g. from the Let's Encrypt or DuckDNS add-on) |
 | `certfile` / `keyfile` | `fullchain.pem` / `privkey.pem` | Certificate file names inside `/ssl` |
 | `adsb` | `true` | Also record gliders from ADS-B (the free adsb.lol network), to fill gaps where OGN has no coverage |
-| `adsb_poll_s` | `20` | How often to ask adsb.lol, in seconds |
+| `adsb_poll_s` | `30` | How often to ask adsb.lol, in seconds |
 | `phone` | `true` | Accept positions from pilots' phones running Traccar Client (see below) |
 | `phone_key` | empty | Optional: if set, phones must add `?key=…` to the server URL |
 

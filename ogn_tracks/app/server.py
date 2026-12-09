@@ -11,7 +11,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -28,7 +28,7 @@ DEFAULTS = {"regions": ["-23.43,18.27,500", "51.0,4.8,300"], "aircraft_types": [
             "convek_times_utc": ["10:00", "12:00", "14:00"], "convek_refresh_utc": ["05:30", "10:30"],
             "mapshare": [], "mapshare_poll_s": 120, "mapshare_max": 50,
             "ha_sensors": True, "snapshots": True, "glidar_url": "https://glidar.org",
-            "adsb": True, "adsb_poll_s": 20, "phone": True, "phone_key": "", "adsb_url": "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}"}
+            "adsb": True, "adsb_poll_s": 30, "phone": True, "phone_key": "", "adsb_url": "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}"}
 
 
 def log(*a):
@@ -1329,14 +1329,40 @@ ADSB_SEEN = {}    # dev -> time (ms) of the last ADS-B position
 ADSB_META = {}    # dev -> (registration, ICAO type) from the ADS-B data
 
 
+ADSB_NEXT = {}    # region index -> earliest time (s) to ask again, after adsb.lol said "too many requests"
+ADSB_429 = {"n": 0, "logged": 0}
+
+
 def adsb_poll(now_ms):
-    n_new, live = 0, 0
-    for la, lo, km in OPT["regions"]:
+    n_new, live, asked = 0, 0, 0
+    for ri, (la, lo, km) in enumerate(OPT["regions"]):
+        # only where it is daytime (local solar time 6:00-20:30): nobody glides at night, and fewer calls keep adsb.lol happy
+        sol = (now_ms / 3600000 + lo / 15) % 24
+        if sol < 6 or sol > 20.5 or time.time() < ADSB_NEXT.get(ri, 0):
+            continue
+        if asked:
+            time.sleep(2)   # spread the calls instead of a burst every poll
+        asked += 1
         nm = max(10, min(250, round(km / 1.852)))
         url = OPT["adsb_url"].format(lat=f"{la:.3f}", lon=f"{lo:.3f}", nm=nm)
         req = urllib.request.Request(url, headers={"User-Agent": "ogn-track-recorder/" + VERSION + " (glidar.org)"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            d = json.load(r)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                d = json.load(r)
+        except urllib.error.HTTPError as e:
+            if e.code != 429:
+                raise
+            try:
+                wait = int(e.headers.get("Retry-After") or 0)
+            except ValueError:
+                wait = 0
+            ADSB_NEXT[ri] = time.time() + max(60, min(900, wait))
+            ADSB_429["n"] += 1
+            STATE["adsb_slowdowns"] = STATE.get("adsb_slowdowns", 0) + 1
+            if time.time() - ADSB_429["logged"] > 3600:
+                log(f"ADS-B: adsb.lol asked to slow down ({ADSB_429['n']} times since the last note); pausing that area for a while")
+                ADSB_429.update(n=0, logged=time.time())
+            continue
         for a in d.get("ac") or []:
             hx = str(a.get("hex") or "").upper()
             if not re.fullmatch(r"[0-9A-F]{6}", hx) or a.get("lat") is None or a.get("lon") is None:
