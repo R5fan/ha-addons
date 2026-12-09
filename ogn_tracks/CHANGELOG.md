@@ -72,3 +72,6 @@
 
 ## 0.8.4
 - `/api/wind`: forecast wind (ground, 850, 700, 600 hPa) for the current hour on a 0.75° grid over an area, fetched from Open-Meteo once per area per hour and shared by all Glidar users.
+
+## 0.8.5
+- Tracker page: sign-in form for the admin key with "Remember on this device" (or only for this browser session), works with the browser's password manager; "Forget the saved key" link.
