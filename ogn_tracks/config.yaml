@@ -1,5 +1,5 @@
 name: OGN Track Recorder
-version: "0.8.3"
+version: "0.8.4"
 slug: ogn_tracks
 description: Records glider tracks from the Open Glider Network and serves them to the thermal maps
 url: https://github.com/R5fan/ha-addons

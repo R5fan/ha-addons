@@ -69,3 +69,6 @@
 
 ## 0.8.3
 - Tracker page in English, Dutch, German and French (language buttons; follows Glidar's language when opened from its menu).
+
+## 0.8.4
+- `/api/wind`: forecast wind (ground, 850, 700, 600 hPa) for the current hour on a 0.75° grid over an area, fetched from Open-Meteo once per area per hour and shared by all Glidar users.

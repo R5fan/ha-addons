@@ -11,7 +11,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.8.3"
+VERSION = "0.8.4"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -509,6 +509,54 @@ i18n();load();setInterval(load,60000);
 
 
 ORIG_CACHE = {}    # (day, fields) -> takeoff field per aircraft
+WIND_CACHE = {}    # (box, hour) -> wind grid for Glidar's wind layer
+WIND_LOCK = threading.Lock()
+WIND_LV = (("10m", "10m"), ("850", "850hPa"), ("700", "700hPa"), ("600", "600hPa"))
+
+
+def wind_grid(la0, la1, lo0, lo1):
+    """Forecast wind for the current hour on a 0.75-degree grid over a box, all four heights in one Open-Meteo call.
+    Kept for the hour and shared by everyone, so the free Open-Meteo allowance is used once per area per hour."""
+    d = 0.75
+    la0, la1 = math.floor(la0 / d) * d, math.ceil(la1 / d) * d
+    lo0, lo1 = math.floor(lo0 / d) * d, math.ceil(lo1 / d) * d
+    ny, nx = int(round((la1 - la0) / d)) + 1, int(round((lo1 - lo0) / d)) + 1
+    if nx * ny > 400:
+        raise ValueError("area too large")
+    hr = int(time.time() // 3600)
+    key = (la0, la1, lo0, lo1, hr)
+    with WIND_LOCK:
+        if key in WIND_CACHE:
+            return WIND_CACHE[key]
+    lats = [round(la1 - j * d, 3) for j in range(ny) for i in range(nx)]   # north to south, west to east
+    lons = [round(lo0 + i * d, 3) for j in range(ny) for i in range(nx)]
+    hv = ",".join(f"wind_speed_{s},wind_direction_{s}" for _, s in WIND_LV)
+    url = ("https://api.open-meteo.com/v1/forecast?latitude=" + ",".join(map(str, lats)) + "&longitude=" + ",".join(map(str, lons)) +
+           "&hourly=" + hv + "&wind_speed_unit=kmh&timezone=GMT&forecast_days=2")
+    req = urllib.request.Request(url, headers={"User-Agent": "ogn-track-recorder/" + VERSION + " (glidar.org)"})
+    with urllib.request.urlopen(req, timeout=40) as r:
+        js = json.load(r)
+    js = js if isinstance(js, list) else [js]
+    now = time.time()
+    out = {"la0": la0, "la1": la1, "lo0": lo0, "lo1": lo1, "d": d, "nx": nx, "ny": ny, "t": None, "lv": {}}
+    for k, s_ in WIND_LV:
+        out["lv"][k] = {"s": [], "dir": []}
+    for o in js:
+        H = o.get("hourly") or {}
+        ts = H.get("time") or []
+        bi = min(range(len(ts)), key=lambda i: abs(calendar.timegm(time.strptime(ts[i], "%Y-%m-%dT%H:%M")) - now)) if ts else 0
+        if ts:
+            out["t"] = calendar.timegm(time.strptime(ts[bi], "%Y-%m-%dT%H:%M")) * 1000
+        for k, s_ in WIND_LV:
+            sp = (H.get("wind_speed_" + s_) or [None])[bi] if ts else None
+            dr = (H.get("wind_direction_" + s_) or [None])[bi] if ts else None
+            out["lv"][k]["s"].append(None if sp is None else round(sp, 1))
+            out["lv"][k]["dir"].append(None if dr is None else round(dr))
+    with WIND_LOCK:
+        for k_ in [k_ for k_ in WIND_CACHE if k_[4] != hr]:
+            WIND_CACHE.pop(k_, None)
+        WIND_CACHE[key] = out
+    return out
 STATS_CACHE = {}   # /api/stats query -> (json bytes, gzip bytes); cleared when a new day is added
 
 
@@ -738,6 +786,14 @@ class H(BaseHTTPRequestHandler):
                                    "first": first, "last_t": last_t, "n": n})
                     return self.send(200, {"now": now, "shares": sh, "phones": ph, "max": int(OPT.get("mapshare_max", 50)),
                                            "key": bool(OPT.get("admin_key"))})
+                if path == "/api/wind":
+                    try:
+                        s_, w_, n_, e_ = (float(v) for v in q.get("bbox", [""])[0].split(","))
+                        return self.send(200, wind_grid(s_, n_, w_, e_))
+                    except ValueError as e:
+                        return self.send(400, {"error": str(e) or "bbox=south,west,north,east"})
+                    except Exception as e:
+                        return self.send(502, {"error": "wind data not available: " + str(e)[:100]})
                 if path == "/api/origins":
                     # which airfield each aircraft took off from today: the field nearest to its first positions of
                     # the day (within 4 km). Glidar sends its list of fields; takeoffs don't change, so answers are kept.
