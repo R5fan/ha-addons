@@ -55,3 +55,4 @@
 
 ## 0.7.0
 - Pilots' phones as trackers: positions from the free Traccar Client app (classic and new formats) at `/api/phone`, joined to the glider's OGN track by registration or FLARM ID; positions stored while offline arrive later and fill the gap. Setup page for pilots at `/phone`. New options `phone` and `phone_key`.
+- SPOT trackers: add a SPOT XML feed ID wherever a MapShare link goes; its positions are read every 2.5 min and shown like inReach.

@@ -7,6 +7,7 @@ import base64, calendar, gzip, hashlib, json, math, os, queue, re, resource, soc
 import xml.etree.ElementTree as ET
 import urllib.request
 import urllib.error
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -1167,8 +1168,15 @@ def phones_load():
         pool_put(c)
 
 
+SPOT_API = "https://api.findmespot.com/spot-main-web/consumer/rest-api/2.0/public/feed/{id}/message.json"
+
+
 def share_name(x):
+    """A Garmin MapShare name, or 'spot:<feed id>' for a SPOT XML feed (the same list holds both)."""
     x = (x or "").strip()
+    m = re.search(r"findmespot\.com/.*?/feed/([A-Za-z0-9]{20,60})", x) or re.fullmatch(r"(?:spot:)?([A-Za-z0-9]{25,60})", x)
+    if m and ("findmespot" in x or x.lower().startswith("spot:") or (re.search(r"[a-z]", m.group(1)) and re.search(r"[A-Z]", m.group(1)) and re.search(r"\d", m.group(1)))):
+        return "spot:" + m.group(1)
     m = re.search(r"share\.garmin\.com/(?:Feed/Share/)?([A-Za-z0-9_.-]{2,60})", x)
     n = m.group(1) if m else x
     return n if re.fullmatch(r"[A-Za-z0-9_.-]{2,60}", n) else None
@@ -1178,7 +1186,47 @@ def share_dev(name):
     return hashlib.sha1(("inreach:" + name.lower()).encode()).hexdigest()[:6].upper()
 
 
+def spot_fetch(feed, pw, since_ms):
+    """Positions from a SPOT XML feed (SPOT Gen3/Gen4/X, Trace). SPOT asks for at least 2.5 min between calls of one feed."""
+    f = lambda ms: time.strftime("%Y-%m-%dT%H:%M:%S-0000", time.gmtime(ms / 1000))
+    now = int(time.time() * 1000)
+    qs = "startDate=%s&endDate=%s" % (f(max(since_ms, now - 7 * 86400000 + 60000)), f(now + 60000))
+    if pw:
+        qs += "&feedPassword=" + urllib.parse.quote(pw)
+    req = urllib.request.Request(SPOT_API.format(id=feed) + "?" + qs, headers={"User-Agent": "glidar-tracks/" + VERSION})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        j = json.loads(r.read().decode("utf-8", "replace") or "{}").get("response", {})
+    if j.get("errors"):
+        e = j["errors"].get("error") or {}
+        e = e[0] if isinstance(e, list) else e
+        if e.get("code") == "E-0195":       # no messages in this period: the feed itself is fine
+            return [], None, None
+        return None, None, None
+    fm = j.get("feedMessageResponse") or {}
+    msgs = (fm.get("messages") or {}).get("message") or []
+    msgs = msgs if isinstance(msgs, list) else [msgs]
+    pts, label, model = [], (fm.get("feed") or {}).get("name"), None
+    for m in msgs:
+        try:
+            la, lo, t = float(m["latitude"]), float(m["longitude"]), int(m["unixTime"]) * 1000
+        except (KeyError, TypeError, ValueError):
+            continue
+        if la == 0 and lo == 0:
+            continue
+        try:
+            al = float(m.get("altitude") or 0)
+        except (TypeError, ValueError):
+            al = 0
+        pts.append((t, la, lo, al))
+        label = m.get("messengerName") or label
+        mi = str(m.get("modelId") or "").upper().replace("SPOT", "").strip()
+        model = ("SPOT Gen" + mi if mi.isdigit() else "SPOT " + mi.title()) if mi else model
+    return pts, label, (model or "SPOT").strip()
+
+
 def share_fetch(name, pw, since_ms):
+    if name.startswith("spot:"):
+        return spot_fetch(name[5:], pw, since_ms)
     d1 = time.strftime("%Y-%m-%dT%H:%Mz", time.gmtime(since_ms / 1000))
     req = urllib.request.Request(f"https://share.garmin.com/Feed/Share/{name}?d1={d1}",
                                  headers={"User-Agent": "glidar-tracks/" + VERSION})
@@ -1213,17 +1261,19 @@ def share_add(c, name, pw=""):
     dev = share_dev(name)
     pts, label, model = share_fetch(name, pw, int(time.time() * 1000) - 86400000)
     if pts is None:
+        if name.startswith("spot:"):
+            raise ValueError("SPOT does not know this XML feed ID (or the feed is private and needs its password)")
         raise ValueError("Garmin has no public MapShare page called '%s' (or it needs a password)" % name)
     now = int(time.time() * 1000)
     c.execute("INSERT INTO shares VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET pw=excluded.pw",
-              (name, pw, dev, label or name, model or "inReach", now, 0, 0, None))
+              (name, pw, dev, label or name, model or ("SPOT" if name.startswith("spot:") else "inReach"), now, 0, now, None))
     if pts:
         c.executemany("INSERT OR IGNORE INTO pts VALUES(?,?,?,?,?)",
                       [(dev, t, round(la * 1e5), round(lo * 1e5), round(al)) for t, la, lo, al in pts])
         c.execute("INSERT INTO ac VALUES(?,1,?) ON CONFLICT(dev) DO UPDATE SET last=excluded.last", (dev, now))
         c.execute("UPDATE shares SET last_t=MAX(COALESCE(last_t,0),?),last_poll=? WHERE name=?", (max(p[0] for p in pts), now, name))
     c.commit()
-    SHARE_META[dev] = (label or name, model or "inReach")
+    SHARE_META[dev] = (label or name, model or ("SPOT" if name.startswith("spot:") else "inReach"))
     return dev, label or name, len(pts)
 
 
@@ -1242,7 +1292,11 @@ def mapshare_loop():
     while True:
         try:
             now = int(time.time() * 1000)
-            for name, pw, dev, last_t in c.execute("SELECT name,pw,dev,last_t FROM shares").fetchall():
+            for name, pw, dev, last_t, last_poll in c.execute("SELECT name,pw,dev,last_t,last_poll FROM shares").fetchall():
+                if name.startswith("spot:"):
+                    if now - (last_poll or 0) < 155000:   # SPOT: at most one call per feed every 2.5 min
+                        continue
+                    time.sleep(2)
                 try:
                     pts, label, model = share_fetch(name, pw, max(last_t or 0, now - 86400000) - 60000)
                     pts = pts or []

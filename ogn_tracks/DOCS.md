@@ -66,3 +66,11 @@ identifier to their glider's registration or FLARM ID: the phone points then joi
 Any other identifier gets a track of its own under that name. A setup page for pilots is at `/phone`.
 
 Only positions inside your `regions`, at most 3 days old and with GPS accuracy better than 150 m are kept.
+
+## SPOT trackers
+
+SPOT devices (Gen3, Gen4, SPOT X, Trace) are added the same way as Garmin MapShare links: in Glidar's menu
+(Garmin inReach / SPOT → Add) or in the `mapshare` option. Instead of a MapShare link, give the device's
+**XML feed ID** (32 characters; create it in your SPOT account under Settings & Billing → XML Feed, with
+"Make XML page public" on, or add its password after a comma). SPOT feeds are read at most every 2.5 minutes,
+as SPOT asks. SPOT plans include tracking, so pilots can leave it on for the whole flight at no extra cost.
