@@ -59,3 +59,6 @@
 
 ## 0.7.1
 - ADS-B: no more "429 Too Many Requests" storms. Areas are asked one by one with a pause in between, only in daytime there, and an area that adsb.lol asks to slow down is paused (respecting its Retry-After). The log notes this at most once an hour. Default interval now 30 s.
+
+## 0.8.0
+- Tracker page at `/admin`: every inReach/SPOT tracker and phone with its last position and errors; add and remove trackers, and link each to a glider registration so its positions join that glider's OGN track. Optional `admin_key`.

@@ -18,6 +18,7 @@ flight of the day, even if your phone only opened the map later.
 | `adsb` | `true` | Also record gliders from ADS-B (the free adsb.lol network), to fill gaps where OGN has no coverage |
 | `adsb_poll_s` | `30` | How often to ask adsb.lol, in seconds |
 | `phone` | `true` | Accept positions from pilots' phones running Traccar Client (see below) |
+| `admin_key` | empty | Optional: if set, the tracker page asks for it before changes |
 | `phone_key` | empty | Optional: if set, phones must add `?key=…` to the server URL |
 
 Pilots who set "no tracking" in their FLARM or in the OGN device database are never stored. Registrations
@@ -74,3 +75,11 @@ SPOT devices (Gen3, Gen4, SPOT X, Trace) are added the same way as Garmin MapSha
 **XML feed ID** (32 characters; create it in your SPOT account under Settings & Billing → XML Feed, with
 "Make XML page public" on, or add its password after a comma). SPOT feeds are read at most every 2.5 minutes,
 as SPOT asks. SPOT plans include tracking, so pilots can leave it on for the whole flight at no extra cost.
+
+## Tracker page
+
+`/admin` on the track server lists every satellite tracker (Garmin inReach, SPOT) and every phone: last position,
+errors, when it was added. There you can add trackers for pilots who don't use Glidar themselves, remove them,
+and give each one the glider's registration: if the OGN database knows that registration, the tracker's
+positions join that glider's OGN track and card; otherwise the tracker is shown under the registration.
+Set `admin_key` to protect the page.
