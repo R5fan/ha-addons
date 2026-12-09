@@ -11,7 +11,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.8.0"
+VERSION = "0.8.1"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -144,6 +144,10 @@ def db_init():
         c.execute("DELETE FROM stat_visits")
     try:
         c.execute("ALTER TABLE shares ADD COLUMN reg TEXT")    # 0.8.0: glider registration a tracker belongs to
+    except sqlite3.OperationalError:
+        pass
+    try:
+        c.execute("ALTER TABLE shares ADD COLUMN tok TEXT")    # 0.8.1: lets the browser that added a tracker remove it again
     except sqlite3.OperationalError:
         pass
     try:
@@ -616,9 +620,11 @@ class H(BaseHTTPRequestHandler):
             c = pool_get()
             try:
                 if body.get("remove"):
-                    if OPT.get("admin_key") and body.get("admin") and str(body.get("key") or "") != OPT["admin_key"]:
+                    row = c.execute("SELECT dev, tok FROM shares WHERE name=?", (name,)).fetchone()
+                    # with an admin key set: only the admin, or the browser that added this tracker (its token), may remove it
+                    if OPT.get("admin_key") and str(body.get("key") or "") != OPT["admin_key"] and \
+                            not (row and row[1] and str(body.get("tok") or "") == row[1]):
                         return self.send(403, {"error": "wrong admin key"})
-                    row = c.execute("SELECT dev FROM shares WHERE name=?", (name,)).fetchone()
                     dev = row[0] if row else share_dev(name)
                     c.execute("DELETE FROM shares WHERE name=?", (name,))
                     c.commit()
@@ -628,13 +634,19 @@ class H(BaseHTTPRequestHandler):
                 if c.execute("SELECT COUNT(*) FROM shares").fetchone()[0] >= int(OPT.get("mapshare_max", 50)) and \
                         not c.execute("SELECT 1 FROM shares WHERE name=?", (name,)).fetchone():
                     return self.send(429, {"error": "too many MapShare links on this server"})
+                existed = bool(c.execute("SELECT 1 FROM shares WHERE name=?", (name,)).fetchone())
                 try:
                     dev, label, npts = share_add(c, name, str(body.get("password") or "")[:100])
                 except urllib.error.HTTPError as e:
                     return self.send(400, {"error": "Garmin says HTTP %d (wrong name or password?)" % e.code})
                 except ValueError as e:
                     return self.send(400, {"error": str(e)})
-                return self.send(200, {"ok": True, "name": name, "dev": dev, "label": label, "points_24h": npts})
+                tok = None
+                if not existed:   # only whoever adds a tracker first gets the token to remove it later
+                    tok = base64.urlsafe_b64encode(os.urandom(12)).decode()
+                    c.execute("UPDATE shares SET tok=? WHERE name=?", (tok, name))
+                    c.commit()
+                return self.send(200, {"ok": True, "name": name, "dev": dev, "label": label, "points_24h": npts, "tok": tok})
             finally:
                 pool_put(c)
         except Exception as e:
