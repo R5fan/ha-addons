@@ -1,3 +1,6 @@
+## 0.9.3
+- /api/recent?ogn=1 (optionally &bbox=s,w,n,e) also returns live OGN aircraft (last few minutes), so Glidar keeps showing traffic when a network blocks live.glidernet.org.
+
 ## 0.9.2
 - Wind: /api/wind takes `t=` (a time in ms) for replay. One Open-Meteo call per area per hour now fetches yesterday to tomorrow, so earlier hours cost nothing extra.
 

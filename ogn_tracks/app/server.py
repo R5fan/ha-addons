@@ -11,7 +11,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.2"
+VERSION = "0.9.3"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -935,6 +935,26 @@ class H(BaseHTTPRequestHandler):
                             out[dev] = {"y": 1, "r": (d[0] if ok else "") or PHONE_META.get(dev, ""), "c": d[1] if ok else "",
                                         "m": (d[2] if d else "") or "Phone", "src": "phone", "phone_t": ts,
                                         "p": [[t, la / 1e5, lo / 1e5, al] for t, la, lo, al in reversed(rows)]}
+                    if q.get("ogn", ["0"])[0] == "1":
+                        # live OGN gliders as well, for Glidar when it can't reach live.glidernet.org itself (blocked networks)
+                        try:
+                            bb = [float(v) for v in q.get("bbox", [""])[0].split(",")] if q.get("bbox") else None
+                        except ValueError:
+                            bb = None
+                        cur = {}
+                        for dev, t, la, lo, al, ty in c.execute("SELECT p.dev,p.t,p.lat,p.lon,p.alt,a.typ FROM pts p JOIN ac a ON a.dev=p.dev WHERE p.t>? ORDER BY p.dev,p.t",
+                                                                (now - min(age, 600000),)):
+                            if dev in out:
+                                continue
+                            L = cur.setdefault(dev, [ty, []])
+                            L[1].append([t, la / 1e5, lo / 1e5, al])
+                        for dev, (ty, pts) in cur.items():
+                            la, lo = pts[-1][1], pts[-1][2]
+                            if bb and not (bb[0] <= la <= bb[2] and bb[1] <= lo <= bb[3]):
+                                continue
+                            d = DDB.get(dev)
+                            ok = d and d[3]
+                            out[dev] = {"y": ty or 1, "r": d[0] if ok else "", "c": d[1] if ok else "", "m": d[2] if d else "", "src": "ogn", "p": pts[-4:]}
                     return self.send(200, {"now": now, "ac": out})
                 if path == "/api/tracks":
                     ids = [x.strip().upper() for x in q.get("ids", [""])[0].split(",") if x.strip()]
