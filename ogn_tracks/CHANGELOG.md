@@ -1,3 +1,6 @@
+## 0.9.12
+- Satellite pictures for replay: the main server now prepares every daylight picture (sun above -6°) of yesterday and today for each area, whether anyone is watching or not, and keeps them on disk in the add-on's data folder (sat/, about 0.5 to 1 GB; older ones are deleted). Missing pictures of today and yesterday are fetched one at a time, newest first, with a pause between them and a long wait after errors, so EUMETSAT is not hammered. Replay of today and yesterday then shows clouds at once. A backup server keeps nothing on disk.
+
 ## 0.9.11
 - Free distance uses less CPU: the list is refreshed every 5 minutes (was 2) and each glider's distance is worked out again at most every 10 minutes.
 

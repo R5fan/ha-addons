@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.11"
+VERSION = "0.9.12"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -2217,7 +2217,7 @@ def main():
     for fn in (flusher, ddb_loop, aprs_loop, adsb_loop, convek_loop, mapshare_loop, stats_loop, sensor_loop, fd_watchdog, sync_loop):
         threading.Thread(target=fn, daemon=True).start()
     if SAT and OPT.get("sat"):
-        SAT.setup(OPT.get("sat_regions") or [], log, light=bool(OPT.get("primary_url")))
+        SAT.setup(OPT.get("sat_regions") or [], log, light=bool(OPT.get("primary_url")), data=DATA)
         threading.Thread(target=SAT.loop, daemon=True).start()
         log(f"satellite clouds for {len(SAT.AREAS)} area(s), keeping up to {SAT.KEEP} images")
     elif OPT.get("sat"):

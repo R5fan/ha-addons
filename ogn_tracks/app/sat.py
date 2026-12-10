@@ -10,7 +10,7 @@ with the 500 m channel (pan-sharpening) and makes two finished pictures:
 Glidar asks for the part it shows (/api/sat?mode=&bbox=&w=&h=[&t=]) and gets it cut and scaled.
 Areas are only kept up to date while someone looked at them in the last 90 minutes.
 """
-import io, math, re, threading, time, urllib.request
+import io, math, os, re, threading, time, urllib.request
 from datetime import datetime, timezone
 
 import numpy as np
@@ -33,14 +33,26 @@ STATE = {"latest": None, "checked": 0, "error": None, "built": 0, "build_s": Non
 log = print
 
 
-def setup(areas, logger, light=False):
-    """areas: list of 'lat,lon,radius_km'. light: a backup server, which keeps only a few images and prepares no history"""
-    global log, KEEP, BACK_S
+ARCH = None          # folder with the prepared pictures of today and yesterday (main server only)
+ARCH_H = 54          # hours kept on disk: all of yesterday and today
+DIRS = {}            # area index -> its folder
+
+
+def setup(areas, logger, light=False, data=None):
+    """areas: list of 'lat,lon,radius_km'. light: a backup server, which keeps only a few images, prepares no history
+    and keeps nothing on disk. data: the add-on's data folder (pictures go to data/sat)"""
+    global log, KEEP, BACK_S, ARCH
     log = logger
     if light:
         KEEP, BACK_S = 4, 0
+    elif data:
+        ARCH = os.path.join(data, "sat")
+        KEEP = 12                    # the rest is on disk
     for i, a in enumerate(areas):
         la, lo, km = (float(x) for x in str(a).split(","))
+        if ARCH:
+            DIRS[i] = os.path.join(ARCH, f"{la:.2f}_{lo:.2f}_{km:.0f}")
+            os.makedirs(DIRS[i], exist_ok=True)
         dla = km / 111.2
         dlo = km / (111.2 * max(.2, math.cos(math.radians(la))))
         W = H = min(MAX_PX, int(2 * km / KM_PX))
@@ -229,7 +241,10 @@ def get(area, t):
             hit = CACHE.get(key)
         if hit:
             return hit
-        e = build(area, t)
+        e = disk_load(area, t)
+        if not e:
+            e = build(area, t)
+            disk_save(area, t, e)
         with LOCK:
             CACHE[key] = e
             LOCKS.pop(key, None)
@@ -237,6 +252,87 @@ def get(area, t):
                 old = min(CACHE, key=lambda k: CACHE[k]["used"])
                 del CACHE[old]
         return e
+
+
+def _fn(area, t):
+    d = DIRS.get(area[0])
+    return os.path.join(d, re.sub(r"[^0-9]", "", t)[:12]) if d else None
+
+
+def disk_save(area, t, e):
+    """keep a finished picture pair on disk for replay (only times within the kept window)"""
+    f = _fn(area, t)
+    if not f:
+        return
+    try:
+        tt = datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp()
+        if time.time() - tt > ARCH_H * 3600:
+            return
+        e["photo"].save(f + ".p.tmp", "JPEG", quality=88)
+        e["clouds"].save(f + ".c.tmp", "WEBP", quality=82, alpha_quality=85, method=2)
+        os.replace(f + ".p.tmp", f + ".p.jpg")
+        os.replace(f + ".c.tmp", f + ".c.webp")
+        if e.get("night"):
+            open(f + ".n", "w").close()
+    except Exception as x:
+        log("sat: could not save", t, x)
+
+
+def disk_load(area, t):
+    f = _fn(area, t)
+    if not f or not (os.path.exists(f + ".p.jpg") and os.path.exists(f + ".c.webp")):
+        return None
+    try:
+        p = Image.open(f + ".p.jpg")
+        p.load()
+        c = Image.open(f + ".c.webp")
+        c.load()
+        return {"photo": p.convert("RGB"), "clouds": c.convert("RGBA"), "used": time.time(), "night": os.path.exists(f + ".n")}
+    except Exception as x:
+        log("sat: could not read", t, x)
+        return None
+
+
+def on_disk(area, t):
+    f = _fn(area, t)
+    return bool(f) and os.path.exists(f + ".c.webp")
+
+
+def disk_tidy():
+    cut = time.time() - ARCH_H * 3600
+    for d in DIRS.values():
+        for n in os.listdir(d):
+            try:
+                tt = datetime.strptime(n[:12], "%Y%m%d%H%M").replace(tzinfo=timezone.utc).timestamp()
+                if tt < cut:
+                    os.remove(os.path.join(d, n))
+            except Exception:
+                pass
+
+
+def _elev(ts, la, lo):
+    """sun elevation in degrees at unix time ts"""
+    d = datetime.fromtimestamp(ts, timezone.utc)
+    doy = d.timetuple().tm_yday
+    dec = math.radians(-23.44 * math.cos(2 * math.pi / 365 * (doy + 10)))
+    ha = math.radians(((d.hour + d.minute / 60 + lo / 15) - 12) * 15)
+    phi = math.radians(la)
+    return math.degrees(math.asin(math.sin(phi) * math.sin(dec) + math.cos(phi) * math.cos(dec) * math.cos(ha)))
+
+
+def wanted(area, latest_t):
+    """all 10-minute times of yesterday and today (local day of the area) with the sun above -6°, newest first"""
+    i, la0, lo0, la1, lo1, W, H = area
+    la, lo = (la0 + la1) / 2, (lo0 + lo1) / 2
+    t1 = datetime.fromisoformat(latest_t.replace("Z", "+00:00")).timestamp()
+    off = round(lo / 15) * 3600                                   # rough local time of the area
+    day0 = (t1 + off) // 86400 * 86400 - off - 86400              # local midnight at the start of yesterday
+    out, t = [], t1
+    while t >= day0:
+        if _elev(t, la, lo) > -6:
+            out.append(datetime.fromtimestamp(t, timezone.utc).strftime("%Y-%m-%dT%H:%M:00.000Z"))
+        t -= 600
+    return out
 
 
 def crop(area, e, mode, la_s, lo_w, la_n, lo_e, w, h):
@@ -271,8 +367,41 @@ def crop(area, e, mode, la_s, lo_w, la_n, lo_e, w, h):
     return buf.getvalue(), ct, (la_s, lo_w, la_n, lo_e)
 
 
+def loop_archive():
+    """main server: every area gets every daylight picture of yesterday and today, whether anyone watches or not.
+    The newest first, then the missing earlier ones one by one (EUMETSAT takes about a minute per picture)."""
+    last_tidy, fail = 0, 0
+    while True:
+        busy = False
+        try:
+            if time.time() - last_tidy > 3600:
+                disk_tidy()
+                last_tidy = time.time()
+            t = latest()
+            if t:
+                for a in AREAS:
+                    for tk in wanted(a, t):
+                        if (a[0], tk) in CACHE or on_disk(a, tk):
+                            continue
+                        try:
+                            get(a, tk)
+                            fail = 0
+                        except Exception as e:
+                            log("sat: picture", tk, e)
+                            fail += 1
+                        busy = True
+                        break
+        except Exception as e:
+            STATE["error"] = str(e)
+            log("sat:", e)
+        # gentle on EUMETSAT: one picture at a time with a pause between, and a long wait after errors
+        time.sleep(min(1800, 300 * fail) if fail else 20 if busy else 60)
+
+
 def loop():
     """keep the areas someone is looking at up to date"""
+    if ARCH:
+        return loop_archive()
     while True:
         try:
             now = time.time()
