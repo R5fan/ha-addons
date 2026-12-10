@@ -1,3 +1,6 @@
+## 0.8.6
+- Admin page: phones now show up as soon as they contact the server, even when none of their positions could be kept, with the last contact time and why positions were dropped (not GPS accuracy, phone clock off, outside the recorded areas). The first contact of each phone is also written to the log.
+
 ## 0.1.0
 - First version: OGN APRS recorder, SQLite storage, track API with CORS, gzip, optional HTTPS, IGC export.
 
