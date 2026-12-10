@@ -1,3 +1,6 @@
+## 0.9.7
+- Satellite clouds at night: EUMETSAT's true-colour image is plain white after dark, so the server now uses the GeoColour picture (infrared clouds over the night ground) for "Live satellite" and the 10.5 µm infrared channel for "Clouds on map".
+
 ## 0.9.6
 - On a backup server (`primary_url` set) the satellite clouds stay light: at most 4 images in memory and no 4-hour history, so it stays under about 1 GB of RAM (fine for a Raspberry Pi). The main server is unchanged.
 

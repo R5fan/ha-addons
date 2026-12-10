@@ -16,7 +16,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.6"
+VERSION = "0.9.7"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -607,7 +607,7 @@ class H(BaseHTTPRequestHandler):
             self.send_header("X-Glidar-Backup", OPT["backup_url"].rstrip("/"))
         if OPT.get("primary_url"):
             self.send_header("X-Glidar-Role", "backup")
-        self.send_header("Access-Control-Expose-Headers", "X-Glidar-Backup, X-Glidar-Role, X-Sat-Time, X-Sat-Bbox")
+        self.send_header("Access-Control-Expose-Headers", "X-Glidar-Backup, X-Glidar-Role, X-Sat-Time, X-Sat-Bbox, X-Sat-Night")
 
     def send_cached(self, hit):
         raw, gz = hit
@@ -682,7 +682,7 @@ class H(BaseHTTPRequestHandler):
             if not r:
                 return self.send(404, {"ok": False, "reason": "outside the satellite areas"})
             body, ct, bb = r
-            return self.send(200, body, ct, extra={"X-Sat-Time": t, "X-Sat-Bbox": ",".join(f"{x:.5f}" for x in bb)},
+            return self.send(200, body, ct, extra={"X-Sat-Time": t, "X-Sat-Bbox": ",".join(f"{x:.5f}" for x in bb), "X-Sat-Night": "1" if e.get("night") else "0"},
                              cache="public, max-age=86400" if asked else "public, max-age=300")
         except Exception as e:
             log("sat request:", e)

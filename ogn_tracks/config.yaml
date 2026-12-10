@@ -1,5 +1,5 @@
 name: Glidar
-version: "0.9.6"
+version: "0.9.7"
 slug: ogn_tracks
 description: Records glider tracks from the Open Glider Network and serves them to the thermal maps
 url: https://github.com/R5fan/ha-addons

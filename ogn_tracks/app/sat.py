@@ -127,10 +127,36 @@ def _shift(a, dx, dy):
     return a[ys][:, xs]
 
 
+def build_night(area, t, b, t0):
+    """after dark the visible channels are empty (EUMETSAT's true colour is plain white): the whole picture comes from
+    the GeoColour product (infrared clouds over the night ground), the clouds alone from the 10.5 µm infrared channel"""
+    i, la0, lo0, la1, lo1, W, H = area
+    photo = Image.open(io.BytesIO(_get(WMS.format(l="rgb_geocolour", b=b, w=W, h=H, t=t)))).convert("RGB")
+    ir = np.asarray(Image.open(io.BytesIO(_get(WMS.format(l="ir105_hrfi", b=b, w=W, h=H, t=t)))).convert("L"), dtype=np.float32)
+    px_km = H / ((la1 - la0) * 111.2)
+    # colder (brighter) than the ground around it and bright enough: cloud
+    det = ir - _blur(ir, max(6.0, 25 * px_km) / 2)
+    a = np.clip((ir - 95) / 70, 0, 1)
+    a = np.maximum(a * np.clip((det + 10) / 25, 0, 1), np.clip((det - 12) / 30, 0, 1) * np.clip((ir - 80) / 40, 0, 1))
+    A = a * a * (3 - 2 * a)
+    v = np.clip(200 + ir * .22, 200, 252)
+    out = np.empty((H, W, 4), dtype=np.uint8)
+    out[..., 0] = (v * .975).astype(np.uint8)
+    out[..., 1] = (v * .985).astype(np.uint8)
+    out[..., 2] = np.minimum(255, v + 3).astype(np.uint8)
+    out[..., 3] = (A * 240).astype(np.uint8)
+    STATE["build_s"] = round(time.time() - t0, 1)
+    STATE["built"] += 1
+    log(f"sat: area {i} {t} (night) ready in {STATE['build_s']} s ({W}x{H})")
+    return {"photo": photo, "clouds": Image.fromarray(out, "RGBA"), "used": time.time(), "night": True}
+
+
 def build(area, t):
     i, la0, lo0, la1, lo1, W, H = area
     t0 = time.time()
     b = f"{la0:.4f},{lo0:.4f},{la1:.4f},{lo1:.4f}"
+    if not _sun(t, (la0 + la1) / 2, (lo0 + lo1) / 2, 1):
+        return build_night(area, t, b, t0)
     rgb = Image.open(io.BytesIO(_get(WMS.format(l="rgb_truecolour", b=b, w=W, h=H, t=t)))).convert("RGB")
     hd = Image.open(io.BytesIO(_get(WMS.format(l="vis06_hrfi", b=b, w=W, h=H, t=t)))).convert("L")
     px_km = H / ((la1 - la0) * 111.2)        # pixels per km
