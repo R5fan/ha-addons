@@ -11,7 +11,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.1"
+VERSION = "0.9.2"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -526,37 +526,49 @@ WIND_LOCK = threading.Lock()
 WIND_LV = (("10m", "10m"), ("850", "850hPa"), ("700", "700hPa"), ("600", "600hPa"))
 
 
-def wind_grid(la0, la1, lo0, lo1):
-    """Forecast wind for the current hour on a 0.75-degree grid over a box, all four heights in one Open-Meteo call.
-    Kept for the hour and shared by everyone, so the free Open-Meteo allowance is used once per area per hour."""
+WIND_RAW = {}   # box -> Open-Meteo hourly answer (yesterday to tomorrow), fetched at most once an hour per box
+
+
+def wind_grid(la0, la1, lo0, lo1, at_ms=None):
+    """Wind for one hour on a 0.75-degree grid over a box, all four heights. One Open-Meteo call per area per hour fetches
+    yesterday to tomorrow, so replay can show the wind of an earlier hour without asking Open-Meteo again."""
     d = 0.75
     la0, la1 = math.floor(la0 / d) * d, math.ceil(la1 / d) * d
     lo0, lo1 = math.floor(lo0 / d) * d, math.ceil(lo1 / d) * d
     ny, nx = int(round((la1 - la0) / d)) + 1, int(round((lo1 - lo0) / d)) + 1
     if nx * ny > 400:
         raise ValueError("area too large")
-    hr = int(time.time() // 3600)
-    key = (la0, la1, lo0, lo1, hr)
+    now_hr = int(time.time() // 3600)
+    want = int((at_ms / 1000 if at_ms else time.time()) // 3600)
+    want = max(now_hr - 47, min(now_hr + 24, want))
+    box = (la0, la1, lo0, lo1)
+    key = box + (want,)
     with WIND_LOCK:
-        if key in WIND_CACHE:
+        if key in WIND_CACHE and WIND_CACHE[key]["_f"] == now_hr:
             return WIND_CACHE[key]
-    lats = [round(la1 - j * d, 3) for j in range(ny) for i in range(nx)]   # north to south, west to east
-    lons = [round(lo0 + i * d, 3) for j in range(ny) for i in range(nx)]
-    hv = ",".join(f"wind_speed_{s},wind_direction_{s}" for _, s in WIND_LV)
-    url = ("https://api.open-meteo.com/v1/forecast?latitude=" + ",".join(map(str, lats)) + "&longitude=" + ",".join(map(str, lons)) +
-           "&hourly=" + hv + "&wind_speed_unit=kmh&timezone=GMT&forecast_days=2")
-    req = urllib.request.Request(url, headers={"User-Agent": "ogn-track-recorder/" + VERSION + " (glidar.org)"})
-    with urllib.request.urlopen(req, timeout=40) as r:
-        js = json.load(r)
-    js = js if isinstance(js, list) else [js]
-    now = time.time()
-    out = {"la0": la0, "la1": la1, "lo0": lo0, "lo1": lo1, "d": d, "nx": nx, "ny": ny, "t": None, "lv": {}}
+        raw = WIND_RAW.get(box)
+    if not raw or raw["hr"] != now_hr:
+        lats = [round(la1 - j * d, 3) for j in range(ny) for i in range(nx)]   # north to south, west to east
+        lons = [round(lo0 + i * d, 3) for j in range(ny) for i in range(nx)]
+        hv = ",".join(f"wind_speed_{s},wind_direction_{s}" for _, s in WIND_LV)
+        url = ("https://api.open-meteo.com/v1/forecast?latitude=" + ",".join(map(str, lats)) + "&longitude=" + ",".join(map(str, lons)) +
+               "&hourly=" + hv + "&wind_speed_unit=kmh&timezone=GMT&past_days=2&forecast_days=2")
+        req = urllib.request.Request(url, headers={"User-Agent": "ogn-track-recorder/" + VERSION + " (glidar.org)"})
+        with urllib.request.urlopen(req, timeout=40) as r:
+            js = json.load(r)
+        raw = {"hr": now_hr, "js": js if isinstance(js, list) else [js]}
+        with WIND_LOCK:
+            WIND_RAW[box] = raw
+            if len(WIND_RAW) > 8:
+                WIND_RAW.pop(next(iter(WIND_RAW)))
+    target = want * 3600
+    out = {"la0": la0, "la1": la1, "lo0": lo0, "lo1": lo1, "d": d, "nx": nx, "ny": ny, "t": None, "lv": {}, "_f": now_hr}
     for k, s_ in WIND_LV:
         out["lv"][k] = {"s": [], "dir": []}
-    for o in js:
+    for o in raw["js"]:
         H = o.get("hourly") or {}
         ts = H.get("time") or []
-        bi = min(range(len(ts)), key=lambda i: abs(calendar.timegm(time.strptime(ts[i], "%Y-%m-%dT%H:%M")) - now)) if ts else 0
+        bi = min(range(len(ts)), key=lambda i: abs(calendar.timegm(time.strptime(ts[i], "%Y-%m-%dT%H:%M")) - target)) if ts else 0
         if ts:
             out["t"] = calendar.timegm(time.strptime(ts[bi], "%Y-%m-%dT%H:%M")) * 1000
         for k, s_ in WIND_LV:
@@ -565,10 +577,14 @@ def wind_grid(la0, la1, lo0, lo1):
             out["lv"][k]["s"].append(None if sp is None else round(sp, 1))
             out["lv"][k]["dir"].append(None if dr is None else round(dr))
     with WIND_LOCK:
-        for k_ in [k_ for k_ in WIND_CACHE if k_[4] != hr]:
+        for k_ in [k_ for k_, v_ in WIND_CACHE.items() if v_["_f"] != now_hr]:
             WIND_CACHE.pop(k_, None)
         WIND_CACHE[key] = out
+        if len(WIND_CACHE) > 200:
+            WIND_CACHE.pop(next(iter(WIND_CACHE)))
     return out
+
+
 STATS_CACHE = {}   # /api/stats query -> (json bytes, gzip bytes); cleared when a new day is added
 
 
@@ -819,7 +835,8 @@ class H(BaseHTTPRequestHandler):
                 if path == "/api/wind":
                     try:
                         s_, w_, n_, e_ = (float(v) for v in q.get("bbox", [""])[0].split(","))
-                        return self.send(200, wind_grid(s_, n_, w_, e_))
+                        at = q.get("t", [""])[0]
+                        return self.send(200, wind_grid(s_, n_, w_, e_, int(at) if at.isdigit() else None))
                     except ValueError as e:
                         return self.send(400, {"error": str(e) or "bbox=south,west,north,east"})
                     except Exception as e:

@@ -1,3 +1,6 @@
+## 0.9.2
+- Wind: /api/wind takes `t=` (a time in ms) for replay. One Open-Meteo call per area per hour now fetches yesterday to tomorrow, so earlier hours cost nothing extra.
+
 ## 0.9.1
 - Live thermals: climbs that start within 250 m of the aircraft's ground level (its lowest altitude in the last 12 hours) are launches, not thermals, and are left out.
 
