@@ -16,7 +16,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.8"
+VERSION = "0.9.9"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -1062,17 +1062,29 @@ FLOWN = {}
 
 
 def flown_since(c, since):
-    """km flown per aircraft: the sum of its track segments that look airborne (30 to 400 km/h, no gap over 10 min)"""
-    km, last = {}, {}
+    """km flown per aircraft, as a pilot would count it: the track measured in steps of at least 3 km, so circling in
+    thermals does not add up; only while airborne (30 to 400 km/h), restarting after a gap of over 10 minutes"""
+    km, st = {}, {}
     for dev, t, la, lo in c.execute("SELECT dev,t,lat,lon FROM pts WHERE t>=? ORDER BY dev,t", (since,)):
-        p = last.get(dev)
-        if p and t - p[0] < 600000:
-            d = _km(p, (t, la / 1e5, lo / 1e5))
-            dt = (t - p[0]) / 3.6e6
-            if dt > 0 and 30 <= d / dt <= 400:
-                km[dev] = km.get(dev, 0) + d
-        if not p or t - p[0] >= 15000:      # every 15 s at most: points closer than that only add GPS jitter
-            last[dev] = (t, la / 1e5, lo / 1e5)
+        q = (t, la / 1e5, lo / 1e5)
+        s_ = st.get(dev)
+        if not s_:
+            st[dev] = [q, q]
+            continue
+        anc, prev = s_
+        dt = t - prev[0]
+        if dt > 600000:
+            s_[0] = q
+        elif dt > 0:
+            air = 30 <= _km(prev, q) / (dt / 3.6e6) <= 400
+            if not air and dt > 60000:
+                s_[0] = q
+            else:
+                d = _km(anc, q)
+                if d >= 3:
+                    km[dev] = km.get(dev, 0) + d
+                    s_[0] = q
+        s_[1] = q
     return {k: round(v, 1) for k, v in km.items() if v >= 1}
 
 

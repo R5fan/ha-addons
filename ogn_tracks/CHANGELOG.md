@@ -1,3 +1,6 @@
+## 0.9.9
+- Distance flown counts the track in steps of at least 3 km, so circling in thermals no longer inflates it (it came out about twice the real cross-country distance).
+
 ## 0.9.8
 - New /api/flown?since=<ms>: distance flown per aircraft since that time (km, airborne parts of the track only), for the traffic list. Cached for 2 minutes.
 
