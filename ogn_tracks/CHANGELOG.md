@@ -1,3 +1,6 @@
+## 0.9.8
+- New /api/flown?since=<ms>: distance flown per aircraft since that time (km, airborne parts of the track only), for the traffic list. Cached for 2 minutes.
+
 ## 0.9.7
 - Satellite clouds at night: EUMETSAT's true-colour image is plain white after dark, so the server now uses the GeoColour picture (infrared clouds over the night ground) for "Live satellite" and the 10.5 µm infrared channel for "Clouds on map".
 

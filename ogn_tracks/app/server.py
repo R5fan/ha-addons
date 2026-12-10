@@ -16,7 +16,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.7"
+VERSION = "0.9.8"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -951,6 +951,17 @@ class H(BaseHTTPRequestHandler):
                 if path == "/api/mapshare":
                     rows = c.execute("SELECT name,dev,label,model,last_t,last_poll,err FROM shares ORDER BY name").fetchall()
                     return self.send(200, {"shares": [dict(zip(("name", "dev", "label", "model", "last_t", "last_poll", "err"), r)) for r in rows]})
+                if path == "/api/flown":
+                    # distance flown since `since` (ms, Glidar sends local midnight) per aircraft, in km; cached 2 minutes
+                    since = qint(q, "since", now - 86400000)
+                    since = max(since, now - 36 * 3600000)
+                    key = since // 60000
+                    hit = FLOWN.get(key)
+                    if not hit or now - hit[0] > 120000:
+                        hit = (now, flown_since(c, since))
+                        FLOWN.clear()
+                        FLOWN[key] = hit
+                    return self.send(200, {"now": now, "since": since, "km": hit[1]})
                 if path == "/api/recent":
                     age = qint(q, "age", 1800) * 1000
                     out = {}
@@ -1047,6 +1058,24 @@ class H(BaseHTTPRequestHandler):
 # 0.01-degree cells it passed within 1.5 km of. Only these anonymous totals are kept for the long term;
 # the flight id is a salted hash per day, the pilot id a salted hash, never the device or registration.
 # Gliders whose owners chose "no tracking" in the OGN database are left out entirely.
+FLOWN = {}
+
+
+def flown_since(c, since):
+    """km flown per aircraft: the sum of its track segments that look airborne (30 to 400 km/h, no gap over 10 min)"""
+    km, last = {}, {}
+    for dev, t, la, lo in c.execute("SELECT dev,t,lat,lon FROM pts WHERE t>=? ORDER BY dev,t", (since,)):
+        p = last.get(dev)
+        if p and t - p[0] < 600000:
+            d = _km(p, (t, la / 1e5, lo / 1e5))
+            dt = (t - p[0]) / 3.6e6
+            if dt > 0 and 30 <= d / dt <= 400:
+                km[dev] = km.get(dev, 0) + d
+        if not p or t - p[0] >= 15000:      # every 15 s at most: points closer than that only add GPS jitter
+            last[dev] = (t, la / 1e5, lo / 1e5)
+    return {k: round(v, 1) for k, v in km.items() if v >= 1}
+
+
 def _salt():
     f = os.path.join(DATA, "stat_salt")
     if not os.path.exists(f):
