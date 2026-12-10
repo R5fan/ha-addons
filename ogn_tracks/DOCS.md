@@ -1,4 +1,4 @@
-# OGN Track Recorder
+# Glidar
 
 Listens to the Open Glider Network (the same live data as live.glidernet.org) and stores the track of every
 glider and tow plane in your regions. The Veronica and Benelux thermal maps use it to show a plane's whole

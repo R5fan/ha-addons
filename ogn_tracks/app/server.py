@@ -16,7 +16,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.4"
+VERSION = "0.9.5"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -436,9 +436,9 @@ def igc(dev, rec):
     return "\r\n".join(lines) + "\r\n"
 
 
-STATUS_HTML = """<!doctype html><meta name=viewport content="width=device-width"><title>OGN Track Recorder</title>
+STATUS_HTML = """<!doctype html><meta name=viewport content="width=device-width"><title>Glidar server</title>
 <style>body{font:15px system-ui;margin:2em;max-width:40em}td{padding:.2em 1em .2em 0}</style>
-<h1>OGN Track Recorder</h1><p><a href="/admin">Trackers (inReach, SPOT, phones)</a> · <a href="/phone">Phone setup guide</a></p><table id=t></table>
+<h1>Glidar server</h1><p><a href="/admin">Trackers (inReach, SPOT, phones)</a> · <a href="/phone">Phone setup guide</a></p><table id=t></table>
 <script>fetch('api/status').then(r=>r.json()).then(s=>{document.getElementById('t').innerHTML=Object.entries(s).map(([k,v])=>`<tr><td>${k}<td>${typeof v==='object'?JSON.stringify(v):v}`).join('')})</script>"""
 
 
@@ -2094,7 +2094,7 @@ def main():
             resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
     except Exception:
         pass
-    log(f"OGN Track Recorder {VERSION}; regions {OPT['regions']}; types {sorted(OPT['aircraft_types'])}; open file limit {resource.getrlimit(resource.RLIMIT_NOFILE)[0]}")
+    log(f"Glidar server {VERSION}; regions {OPT['regions']}; types {sorted(OPT['aircraft_types'])}; open file limit {resource.getrlimit(resource.RLIMIT_NOFILE)[0]}")
     db_init()
     ddb_reload()
     phones_load()

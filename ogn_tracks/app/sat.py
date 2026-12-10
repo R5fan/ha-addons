@@ -20,7 +20,8 @@ WMS = "https://view.eumetsat.int/geoserver/mtg_fd/{l}/ows?service=WMS&version=1.
 CAPS = "https://view.eumetsat.int/geoserver/mtg_fd/rgb_truecolour/ows?service=WMS&version=1.3.0&request=GetCapabilities"
 KM_PX = 0.5          # the 500 m channel's pixel size
 MAX_PX = 2600        # largest side fetched from EUMETSAT
-KEEP = 3             # processed images kept in memory (latest plus a couple of replay times)
+KEEP = 60            # processed images kept in memory (up to about 50 MB each): the last 4 hours of each area plus replay times
+BACK_S = 4 * 3600    # while an area is in use, also prepare its images of the last 4 hours, for instant replay
 ACTIVE_S = 90 * 60   # keep an area up to date while it was looked at this recently
 
 AREAS = []           # [(name, la_s, lo_w, la_n, lo_e, W, H)]
@@ -253,6 +254,17 @@ def loop():
                 if t:
                     for a in act:
                         get(a, t)
+                    # then fill in one missing earlier image per area each minute, newest first
+                    t0 = datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp()
+                    for a in act:
+                        for k in range(1, BACK_S // 600 + 1):
+                            tk = datetime.fromtimestamp(t0 - k * 600, timezone.utc).strftime("%Y-%m-%dT%H:%M:00.000Z")
+                            if (a[0], tk) not in CACHE:
+                                try:
+                                    get(a, tk)
+                                except Exception as e:
+                                    log("sat: earlier image", tk, e)
+                                break
         except Exception as e:
             STATE["error"] = str(e)
             log("sat:", e)
