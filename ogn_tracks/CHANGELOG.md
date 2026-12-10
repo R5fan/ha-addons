@@ -1,3 +1,6 @@
+## 0.9.6
+- On a backup server (`primary_url` set) the satellite clouds stay light: at most 4 images in memory and no 4-hour history, so it stays under about 1 GB of RAM (fine for a Raspberry Pi). The main server is unchanged.
+
 ## 0.9.5
 - Renamed to Glidar, with the Glidar logo. Same add-on: settings and data stay.
 - Satellite clouds: while an area is in use the server also prepares its images of the last 4 hours (one per minute in the background), so replay shows clouds at once. Keeps up to 60 images in memory (about 1.5 GB for Namibia and Benelux together).

@@ -33,10 +33,12 @@ STATE = {"latest": None, "checked": 0, "error": None, "built": 0, "build_s": Non
 log = print
 
 
-def setup(areas, logger):
-    """areas: list of 'lat,lon,radius_km'"""
-    global log
+def setup(areas, logger, light=False):
+    """areas: list of 'lat,lon,radius_km'. light: a backup server, which keeps only a few images and prepares no history"""
+    global log, KEEP, BACK_S
     log = logger
+    if light:
+        KEEP, BACK_S = 4, 0
     for i, a in enumerate(areas):
         la, lo, km = (float(x) for x in str(a).split(","))
         dla = km / 111.2
@@ -256,7 +258,7 @@ def loop():
                         get(a, t)
                     # then fill in one missing earlier image per area each minute, newest first
                     t0 = datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp()
-                    for a in act:
+                    for a in act if BACK_S else []:
                         for k in range(1, BACK_S // 600 + 1):
                             tk = datetime.fromtimestamp(t0 - k * 600, timezone.utc).strftime("%Y-%m-%dT%H:%M:00.000Z")
                             if (a[0], tk) not in CACHE:
