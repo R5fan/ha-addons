@@ -1,5 +1,5 @@
 name: OGN Track Recorder
-version: "0.9.3"
+version: "0.9.4"
 slug: ogn_tracks
 description: Records glider tracks from the Open Glider Network and serves them to the thermal maps
 url: https://github.com/R5fan/ha-addons
@@ -46,6 +46,10 @@ options:
   phone: true
   phone_key: ""
   admin_key: ""
+  sat: true
+  sat_regions:
+    - "-23.43,18.27,650"
+    - "50.8,4.6,330"
 schema:
   regions:
     - str
@@ -79,3 +83,6 @@ schema:
   admin_key: password?
   backup_url: str?
   primary_url: str?
+  sat: bool?
+  sat_regions:
+    - str?

@@ -22,6 +22,8 @@ flight of the day, even if your phone only opened the map later.
 | `phone_key` | empty | Optional: if set, phones must add `?key=…` to the server URL |
 | `backup_url` | empty | On the main server: public address of a backup server (see below) |
 | `primary_url` | empty | On a backup server: public address of the main server (see below) |
+| `sat` | `true` | Prepare the Meteosat cloud pictures for Glidar ("Clouds on map" and "Live satellite") |
+| `sat_regions` | Namibia 650 km, Benelux 330 km | Areas for the cloud pictures: `latitude,longitude,radius_km` |
 
 Pilots who set "no tracking" in their FLARM or in the OGN device database are never stored. Registrations
 and competition numbers are only shown for devices that allow identification.
@@ -56,6 +58,8 @@ The address is remembered on that device. Use `?trk=off` to forget it.
 | `/api/tracks?ids=DDA5BA,4B1886&from=<ms>&to=<ms>&since=<ms>&step=<s>&bbox=s,w,n,e` | Tracks of several aircraft |
 | `/api/track/DDA5BA?from=<ms>` | One aircraft |
 | `/api/igc/DDA5BA?from=<ms>` | One aircraft as an IGC file (OGN data, not a signed flight recorder file) |
+| `/api/sat/info?la=&lo=` | Newest Meteosat time for the area around that point |
+| `/api/sat?mode=clouds\|photo&bbox=s,w,n,e&w=&h=[&t=]` | Cloud picture for that box: `clouds` only the clouds (WebP with transparency), `photo` the whole picture (JPEG). The box actually covered is in the `X-Sat-Bbox` header |
 
 Times are Unix milliseconds. IDs are the 6-character FLARM/OGN address.
 

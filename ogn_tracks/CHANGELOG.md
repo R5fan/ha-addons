@@ -1,3 +1,7 @@
+## 0.9.4
+- Satellite clouds prepared on the server (options `sat`, `sat_regions`). Every 10 minutes, for areas someone looked at in the last 90 minutes, the server fetches the Meteosat 1 km true-colour and 500 m visible images once, sharpens the colour with the 500 m channel and makes two pictures: clouds only (shaded, with ground shadows) and the whole picture. Glidar gets just the part it shows: faster, less work for phones, and the server retries when EUMETSAT is busy. Replay times are made on request. Needs a rebuild (adds numpy and Pillow), so the update takes a little longer.
+- New /api/sat and /api/sat/info.
+
 ## 0.9.3
 - /api/recent?ogn=1 (optionally &bbox=s,w,n,e) also returns live OGN aircraft (last few minutes), so Glidar keeps showing traffic when a network blocks live.glidernet.org.
 

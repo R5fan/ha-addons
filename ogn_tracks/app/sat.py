@@ -1,0 +1,259 @@
+"""Meteosat (MTG FCI) cloud images for Glidar, prepared once on the server.
+
+Every 10 minutes EUMETSAT publishes a new full-disc image. For each configured area this
+module fetches the 1 km true-colour image and the 500 m visible channel, sharpens the colour
+with the 500 m channel (pan-sharpening) and makes two finished pictures:
+
+  photo  - the whole satellite picture, ground included (JPEG)
+  clouds - only the clouds, white, shaded from the sun's side, with a soft ground shadow (WebP with alpha)
+
+Glidar asks for the part it shows (/api/sat?mode=&bbox=&w=&h=[&t=]) and gets it cut and scaled.
+Areas are only kept up to date while someone looked at them in the last 90 minutes.
+"""
+import io, math, re, threading, time, urllib.request
+from datetime import datetime, timezone
+
+import numpy as np
+from PIL import Image, ImageFilter
+
+WMS = "https://view.eumetsat.int/geoserver/mtg_fd/{l}/ows?service=WMS&version=1.3.0&request=GetMap&layers={l}&styles=&crs=EPSG:4326&bbox={b}&width={w}&height={h}&format=image/jpeg&time={t}"
+CAPS = "https://view.eumetsat.int/geoserver/mtg_fd/rgb_truecolour/ows?service=WMS&version=1.3.0&request=GetCapabilities"
+KM_PX = 0.5          # the 500 m channel's pixel size
+MAX_PX = 2600        # largest side fetched from EUMETSAT
+KEEP = 3             # processed images kept in memory (latest plus a couple of replay times)
+ACTIVE_S = 90 * 60   # keep an area up to date while it was looked at this recently
+
+AREAS = []           # [(name, la_s, lo_w, la_n, lo_e, W, H)]
+CACHE = {}           # (area, time) -> {"photo": Image, "clouds": Image, "used": ts}
+LOCKS = {}
+LOCK = threading.Lock()
+SEEN = {}            # area -> last request ts
+STATE = {"latest": None, "checked": 0, "error": None, "built": 0, "build_s": None}
+log = print
+
+
+def setup(areas, logger):
+    """areas: list of 'lat,lon,radius_km'"""
+    global log
+    log = logger
+    for i, a in enumerate(areas):
+        la, lo, km = (float(x) for x in str(a).split(","))
+        dla = km / 111.2
+        dlo = km / (111.2 * max(.2, math.cos(math.radians(la))))
+        W = H = min(MAX_PX, int(2 * km / KM_PX))
+        AREAS.append((i, la - dla, lo - dlo, la + dla, lo + dlo, W, H))
+
+
+def _get(url, tries=3, timeout=120):
+    err = None
+    for k in range(tries):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "glidar-ogn-tracks"})
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                b = r.read()
+                if r.headers.get("Content-Type", "").startswith("image/"):
+                    return b
+                err = "not an image"
+        except Exception as e:
+            err = e
+        time.sleep(5 * (k + 1))
+    raise RuntimeError(f"EUMETSAT: {err}")
+
+
+def latest():
+    """time of the newest image (EUMETSAT's default), checked at most every 2 minutes"""
+    if time.time() - STATE["checked"] > 120:
+        STATE["checked"] = time.time()
+        try:
+            req = urllib.request.Request(CAPS, headers={"User-Agent": "glidar-ogn-tracks"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                m = re.search(rb'<Dimension name="time" default="([^"]+)"', r.read())
+            if m:
+                STATE["latest"] = norm_time(m.group(1).decode()) or m.group(1).decode()
+                STATE["error"] = None
+        except Exception as e:
+            STATE["error"] = str(e)
+    return STATE["latest"]
+
+
+def norm_time(t):
+    """'2026-12-10T12:00:00.000Z' style, on the 10-minute grid"""
+    try:
+        d = datetime.fromisoformat(str(t).replace("Z", "+00:00"))
+    except Exception:
+        return None
+    d = d.astimezone(timezone.utc).replace(second=0, microsecond=0)
+    d = d.replace(minute=d.minute - d.minute % 10)
+    return d.strftime("%Y-%m-%dT%H:%M:00.000Z")
+
+
+def area_for(la, lo):
+    best = None
+    for a in AREAS:
+        if a[1] <= la <= a[3] and a[2] <= lo <= a[4]:
+            d = (la - (a[1] + a[3]) / 2) ** 2 + (lo - (a[2] + a[4]) / 2) ** 2
+            if best is None or d < best[0]:
+                best = (d, a)
+    return best[1] if best else None
+
+
+def _sun(t, la, lo, px_per_km):
+    d = datetime.fromisoformat(t.replace("Z", "+00:00"))
+    doy = d.timetuple().tm_yday
+    dec = math.radians(-23.44 * math.cos(2 * math.pi / 365 * (doy + 10)))
+    ha = math.radians(((d.hour + d.minute / 60 + lo / 15) - 12) * 15)
+    phi = math.radians(la)
+    el = math.asin(math.sin(phi) * math.sin(dec) + math.cos(phi) * math.cos(dec) * math.cos(ha))
+    az = math.atan2(-math.sin(ha), math.tan(dec) * math.cos(phi) - math.sin(phi) * math.cos(ha))
+    if el < .05:
+        return None
+    return math.sin(az), -math.cos(az), min(8, 2 / math.tan(el)) * px_per_km
+
+
+def _blur(a, r):
+    """gaussian blur of a 2-D uint8/float array via Pillow"""
+    im = Image.fromarray(np.clip(a, 0, 255).astype(np.uint8))
+    return np.asarray(im.filter(ImageFilter.GaussianBlur(r)), dtype=np.float32)
+
+
+def _shift(a, dx, dy):
+    """a moved by (dx, dy) pixels, edges repeated"""
+    H, W = a.shape
+    ys = np.clip(np.arange(H) - dy, 0, H - 1)
+    xs = np.clip(np.arange(W) - dx, 0, W - 1)
+    return a[ys][:, xs]
+
+
+def build(area, t):
+    i, la0, lo0, la1, lo1, W, H = area
+    t0 = time.time()
+    b = f"{la0:.4f},{lo0:.4f},{la1:.4f},{lo1:.4f}"
+    rgb = Image.open(io.BytesIO(_get(WMS.format(l="rgb_truecolour", b=b, w=W, h=H, t=t)))).convert("RGB")
+    hd = Image.open(io.BytesIO(_get(WMS.format(l="vis06_hrfi", b=b, w=W, h=H, t=t)))).convert("L")
+    px_km = H / ((la1 - la0) * 111.2)        # pixels per km
+    # 1) pan-sharpen: smooth colour times (sharp / smooth sharp)
+    r = max(1.0, 1.6 * px_km) / 2
+    C = np.asarray(rgb.filter(ImageFilter.GaussianBlur(r)), dtype=np.float32)
+    Hs = np.asarray(hd, dtype=np.float32)
+    HB = np.asarray(hd.filter(ImageFilter.GaussianBlur(r)), dtype=np.float32)
+    P = np.clip(C * ((Hs + 3) / (HB + 3))[..., None], 0, 255)
+    del C, HB
+    # low sun darkens everything: brighten so the brightest 1 % reaches cloud white
+    p99 = float(np.percentile(P[::4, ::4].mean(2), 99))
+    gp = min(2.5, max(1.0, .92 * 255 / max(1.0, p99)))
+    photo = Image.fromarray(np.clip(P * gp, 0, 255).astype(np.uint8), "RGB")
+    # 2) clouds only
+    g = min(2.5, max(1.0, .8 * 255 / max(1.0, p99)))
+    Q = np.minimum(255, P * g)
+    del P
+    mx, mn = Q.max(2), Q.min(2)
+    L = Q.sum(2) / 765
+    S = np.where(mx > 0, (mx - mn) / np.maximum(mx, 1), 0)
+    del Q, mn
+    a = np.clip((L - .33) / .2, 0, 1) * np.clip(1 - (S - .18) / .3, 0, 1)
+    # small cumulus: brighter than the ground around them (about 5 km), even where the ground is bright
+    det = Hs - _blur(Hs, max(3.0, 5 * px_km) / 2)
+    a2 = np.clip((det - 8) / 22, 0, 1) * np.clip((L - .25) / .15, 0, 1)
+    a = np.where((det > 8) & (S < .4), np.maximum(a, a2), a)
+    del det, a2, S, L, Hs
+    A = a * a * (3 - 2 * a)
+    del a
+    sun = _sun(t, (la0 + la1) / 2, (lo0 + lo1) / 2, px_km)
+    sx, sy = (sun[0], sun[1]) if sun else (-.6, -.6)
+    o = 2
+    sl = A - _shift(A, -round(sx * o), -round(sy * o))      # >0: this side faces away from the sun
+    v = 255 - (255 - np.minimum(255, mx * 1.08 * 1.06)) * .42 - 30 * np.maximum(0, sl) + 15 * np.maximum(0, -sl)
+    v = np.clip(v, 150, 255)
+    del sl, mx
+    out = np.empty((H, W, 4), dtype=np.float32)
+    out[..., 0] = v * .988
+    out[..., 1] = v * .994
+    out[..., 2] = np.minimum(255, v + 3)
+    ca = A * (252 / 255)
+    del v
+    # 3) soft ground shadow away from the sun
+    if sun and sun[2] > 0:
+        sd = min(W * .012, sun[2])
+        sh = _shift(_blur(A * 255, max(2.0, sd * .35)) / 255, -round(sx * sd), -round(sy * sd)) * .28
+        oa = ca + sh * (1 - ca)
+        for k in range(3):
+            out[..., k] = np.where(oa > 0, out[..., k] * ca / np.maximum(oa, 1e-6), 0)
+        ca = oa
+    out[..., 3] = ca * 255
+    clouds = Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), "RGBA")
+    STATE["build_s"] = round(time.time() - t0, 1)
+    STATE["built"] += 1
+    log(f"sat: area {i} {t} ready in {STATE['build_s']} s ({W}x{H})")
+    return {"photo": photo, "clouds": clouds, "used": time.time()}
+
+
+def get(area, t):
+    key = (area[0], t)
+    with LOCK:
+        hit = CACHE.get(key)
+        if hit:
+            hit["used"] = time.time()
+            return hit
+        lk = LOCKS.setdefault(key, threading.Lock())
+    with lk:                                   # one build per image, others wait for it
+        with LOCK:
+            hit = CACHE.get(key)
+        if hit:
+            return hit
+        e = build(area, t)
+        with LOCK:
+            CACHE[key] = e
+            LOCKS.pop(key, None)
+            while len(CACHE) > KEEP:
+                old = min(CACHE, key=lambda k: CACHE[k]["used"])
+                del CACHE[old]
+        return e
+
+
+def crop(area, e, mode, la_s, lo_w, la_n, lo_e, w, h):
+    """the asked part, cut to the area; returns (bytes, ctype, (la_s, lo_w, la_n, lo_e))"""
+    i, A0, O0, A1, O1, W, H = area
+    la_s, la_n = max(la_s, A0), min(la_n, A1)
+    lo_w, lo_e = max(lo_w, O0), min(lo_e, O1)
+    if la_n <= la_s or lo_e <= lo_w:
+        return None
+    x0 = (lo_w - O0) / (O1 - O0) * W
+    x1 = (lo_e - O0) / (O1 - O0) * W
+    y0 = (A1 - la_n) / (A1 - A0) * H
+    y1 = (A1 - la_s) / (A1 - A0) * H
+    # never more pixels than the source has
+    w = max(16, min(w, 2048, int(round(x1 - x0))))
+    h = max(16, min(h, 2048, int(round(y1 - y0))))
+    im = e["clouds" if mode == "clouds" else "photo"]
+    buf = io.BytesIO()
+    if mode == "clouds":
+        part = im.convert("RGBa").resize((w, h), Image.BILINEAR, box=(x0, y0, x1, y1)).convert("RGBA")
+        try:
+            part.save(buf, "WEBP", quality=70, alpha_quality=70, method=3)
+            ct = "image/webp"
+        except Exception:                      # Pillow without WebP
+            buf = io.BytesIO()
+            part.save(buf, "PNG", compress_level=3)
+            ct = "image/png"
+    else:
+        part = im.resize((w, h), Image.BILINEAR, box=(x0, y0, x1, y1))
+        part.save(buf, "JPEG", quality=86)
+        ct = "image/jpeg"
+    return buf.getvalue(), ct, (la_s, lo_w, la_n, lo_e)
+
+
+def loop():
+    """keep the areas someone is looking at up to date"""
+    while True:
+        try:
+            now = time.time()
+            act = [a for a in AREAS if now - SEEN.get(a[0], 0) < ACTIVE_S]
+            if act:
+                t = latest()
+                if t:
+                    for a in act:
+                        get(a, t)
+        except Exception as e:
+            STATE["error"] = str(e)
+            log("sat:", e)
+        time.sleep(60)

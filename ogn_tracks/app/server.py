@@ -5,13 +5,18 @@ Stdlib only, so the add-on needs nothing beyond python3.
 """
 import base64, calendar, gzip, hashlib, json, math, os, queue, re, resource, socket, sqlite3, ssl, struct, sys, threading, time, traceback, zlib
 import xml.etree.ElementTree as ET
+try:
+    import sat as SAT          # needs numpy and Pillow; without them Glidar loads clouds straight from EUMETSAT
+except Exception as _e:
+    SAT = None
+    _SAT_ERR = str(_e)
 import urllib.request
 import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.3"
+VERSION = "0.9.4"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -28,7 +33,8 @@ DEFAULTS = {"regions": ["-23.43,18.27,500", "51.0,4.8,300"], "aircraft_types": [
             "convek_times_utc": ["10:00", "12:00", "14:00"], "convek_refresh_utc": ["05:30", "10:30"],
             "mapshare": [], "mapshare_poll_s": 120, "mapshare_max": 50,
             "ha_sensors": True, "snapshots": True, "glidar_url": "https://glidar.org",
-            "adsb": True, "adsb_poll_s": 30, "phone": True, "phone_key": "", "admin_key": "", "adsb_url": "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}"}
+            "adsb": True, "adsb_poll_s": 30, "phone": True, "phone_key": "", "admin_key": "", "adsb_url": "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}",
+            "sat": True, "sat_regions": ["-23.43,18.27,650", "50.8,4.6,330"]}
 
 
 def log(*a):
@@ -601,7 +607,7 @@ class H(BaseHTTPRequestHandler):
             self.send_header("X-Glidar-Backup", OPT["backup_url"].rstrip("/"))
         if OPT.get("primary_url"):
             self.send_header("X-Glidar-Role", "backup")
-        self.send_header("Access-Control-Expose-Headers", "X-Glidar-Backup, X-Glidar-Role")
+        self.send_header("Access-Control-Expose-Headers", "X-Glidar-Backup, X-Glidar-Role, X-Sat-Time, X-Sat-Bbox")
 
     def send_cached(self, hit):
         raw, gz = hit
@@ -621,18 +627,18 @@ class H(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def send(self, code, body, ctype="application/json", extra=None):
+    def send(self, code, body, ctype="application/json", extra=None, cache="no-store"):
         if isinstance(body, (dict, list)):
             body = json.dumps(body, separators=(",", ":"))
         if isinstance(body, str):
             body = body.encode()
-        gz = "gzip" in self.headers.get("Accept-Encoding", "") and len(body) > 1000
+        gz = "gzip" in self.headers.get("Accept-Encoding", "") and len(body) > 1000 and not ctype.startswith("image/")
         if gz:
             body = gzip.compress(body, 5)
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Access-Control-Allow-Origin", OPT["cors_origin"])
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.role_headers()
         if gz:
             self.send_header("Content-Encoding", "gzip")
@@ -644,6 +650,43 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass  # the phone closed the page or lost signal before the answer arrived
+
+    def sat(self, path, q):
+        """Meteosat cloud pictures, prepared on this server (see sat.py)"""
+        if not SAT or not OPT.get("sat") or not SAT.AREAS:
+            return self.send(404, {"ok": False, "reason": "satellite images not enabled" if SAT else "numpy/Pillow missing: " + _SAT_ERR})
+        g = lambda k, d=None: (q.get(k) or [d])[0]
+        try:
+            if path == "/api/sat/info":
+                a = SAT.area_for(float(g("la")), float(g("lo")))
+                if not a:
+                    return self.send(404, {"ok": False, "reason": "outside the satellite areas"})
+                SAT.SEEN[a[0]] = time.time()
+                t = SAT.latest()
+                ready = bool(t) and (a[0], t) in SAT.CACHE
+                return self.send(200, {"ok": bool(t), "t": t, "ready": ready, "area": [round(x, 4) for x in a[1:5]],
+                                       "error": SAT.STATE["error"], "build_s": SAT.STATE["build_s"]})
+            la_s, lo_w, la_n, lo_e = (float(x) for x in g("bbox", "").split(","))
+            a = SAT.area_for((la_s + la_n) / 2, (lo_w + lo_e) / 2)
+            if not a:
+                return self.send(404, {"ok": False, "reason": "outside the satellite areas"})
+            asked = g("t")
+            t = SAT.norm_time(asked) if asked else SAT.latest()
+            if not t:
+                return self.send(503, {"ok": False, "reason": "no satellite time"})
+            if not asked:
+                SAT.SEEN[a[0]] = time.time()
+            e = SAT.get(a, t)
+            mode = "clouds" if g("mode") == "clouds" else "photo"
+            r = SAT.crop(a, e, mode, la_s, lo_w, la_n, lo_e, int(g("w", "1024")), int(g("h", "1024")))
+            if not r:
+                return self.send(404, {"ok": False, "reason": "outside the satellite areas"})
+            body, ct, bb = r
+            return self.send(200, body, ct, extra={"X-Sat-Time": t, "X-Sat-Bbox": ",".join(f"{x:.5f}" for x in bb)},
+                             cache="public, max-age=86400" if asked else "public, max-age=300")
+        except Exception as e:
+            log("sat request:", e)
+            return self.send(502, {"ok": False, "reason": str(e)[:200]})
 
     def admin_post(self, b):
         if OPT.get("admin_key") and str(b.get("key") or "") != OPT["admin_key"]:
@@ -764,6 +807,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, STATUS_HTML, "text/html; charset=utf-8")
             if path == "/admin":
                 return self.send(200, ADMIN_HTML, "text/html; charset=utf-8")
+            if path in ("/api/sat", "/api/sat/info"):
+                return self.sat(path, q)
             if path == "/phone":
                 return self.send(200, PHONE_HTML.replace("KEY?", "true?" if OPT.get("phone_key") else "false?"), "text/html; charset=utf-8")
             try:
@@ -2057,6 +2102,12 @@ def main():
         log(f"backup server for {OPT['primary_url']}")
     for fn in (flusher, ddb_loop, aprs_loop, adsb_loop, convek_loop, mapshare_loop, stats_loop, sensor_loop, fd_watchdog, sync_loop):
         threading.Thread(target=fn, daemon=True).start()
+    if SAT and OPT.get("sat"):
+        SAT.setup(OPT.get("sat_regions") or [], log)
+        threading.Thread(target=SAT.loop, daemon=True).start()
+        log(f"satellite clouds for {len(SAT.AREAS)} area(s)")
+    elif OPT.get("sat"):
+        log("satellite clouds off:", _SAT_ERR)
     srv = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), H)
     if OPT["ssl"]:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
