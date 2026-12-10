@@ -11,7 +11,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.8.7"
+VERSION = "0.8.8"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -995,7 +995,7 @@ def _climbs(s, mindur=60, mingain=80):
             while j > i and not circ[j]:      # end the climb at the last circle, not on the straight after it
                 j -= 1
             seg = s[i:j + 1]; dur = s[j][0] - s[i][0]; gain = s[j][3] - s[i][3]
-            if dur >= mindur and gain >= mingain and gain / dur <= 8 and all(b[0] - a[0] <= 60 for a, b in zip(seg, seg[1:])):
+            if dur >= mindur and gain >= mingain and gain / dur <= 15 and all(b[0] - a[0] <= 60 for a, b in zip(seg, seg[1:])):
                 top = [f for f in seg if f[0] >= s[j][0] - 60]     # the last minute of circling: where the thermal is now
                 out.append((s[i][0], s[j][0], sum(f[1] for f in seg) / len(seg), sum(f[2] for f in seg) / len(seg), s[i][3], s[j][3],
                             round(gain / dur, 2), sum(f[1] for f in top) / len(top), sum(f[2] for f in top) / len(top), _windfit(seg)))
