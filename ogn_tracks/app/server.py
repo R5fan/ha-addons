@@ -11,7 +11,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.0"
+VERSION = "0.9.1"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -1051,11 +1051,17 @@ def live_thermals(c, t_end, span=90 * 60000):
         L = by.setdefault(dev, [])
         if not L or t - L[-1][0] * 1000 >= 4000:
             L.append((t / 1000, la / 1e5, lo / 1e5, al))
+    # ground level per aircraft: its lowest altitude in the last 12 hours (on or near the field it took off from).
+    # A climb that starts close to it is a launch (self-launch circling up under engine, tow), not a thermal.
+    gnd = dict(c.execute("SELECT dev, MIN(alt) FROM pts WHERE t>=? AND t<=? AND alt>0 GROUP BY dev", (t_end - 12 * 3600000, t_end)).fetchall())
     cl = []
     for dev, L in by.items():
         if len(L) < 12:
             continue
+        g0 = gnd.get(dev, min(p[3] for p in L))
         for t0, t1, la, lo, a0, a1, r, lat_, lot_, w in _climbs(L, 40, 50):
+            if a0 - g0 < 250:
+                continue
             live = L[-1][0] - t1 < 45 and t_end / 1000 - L[-1][0] < 90
             cl.append({"dev": dev, "t0": int(t0 * 1000), "t1": int(t1 * 1000), "la": lat_, "lo": lot_, "a0": int(a0), "a1": int(a1),
                        "r": r, "w": w, "live": live})

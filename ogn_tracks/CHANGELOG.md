@@ -1,3 +1,6 @@
+## 0.9.1
+- Live thermals: climbs that start within 250 m of the aircraft's ground level (its lowest altitude in the last 12 hours) are launches, not thermals, and are left out.
+
 ## 0.9.0
 - Backup server. Run this add-on on a second Home Assistant (another network) as a backup for live tracks:
   - On the backup set `primary_url` (address of the main server) and the same `admin_key` as the main server. It records OGN and ADS-B itself, copies trackers and phones (with their recent positions) from the main server every 2 minutes and polls the satellite trackers itself. It makes no statistics.
