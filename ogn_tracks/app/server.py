@@ -6,6 +6,10 @@ Stdlib only, so the add-on needs nothing beyond python3.
 import base64, calendar, gzip, hashlib, json, math, os, queue, re, resource, socket, sqlite3, ssl, struct, sys, threading, time, traceback, zlib
 import xml.etree.ElementTree as ET
 try:
+    import numpy as np
+except Exception:
+    np = None
+try:
     import sat as SAT          # needs numpy and Pillow; without them Glidar loads clouds straight from EUMETSAT
 except Exception as _e:
     SAT = None
@@ -16,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.9"
+VERSION = "0.9.10"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -1061,31 +1065,99 @@ class H(BaseHTTPRequestHandler):
 FLOWN = {}
 
 
-def flown_since(c, since):
-    """km flown per aircraft, as a pilot would count it: the track measured in steps of at least 3 km, so circling in
-    thermals does not add up; only while airborne (30 to 400 km/h), restarting after a gap of over 10 minutes"""
-    km, st = {}, {}
-    for dev, t, la, lo in c.execute("SELECT dev,t,lat,lon FROM pts WHERE t>=? ORDER BY dev,t", (since,)):
-        q = (t, la / 1e5, lo / 1e5)
-        s_ = st.get(dev)
-        if not s_:
-            st[dev] = [q, q]
+FREE_C = {}   # dev -> (number of points, last time, km): only tracks with new points are worked out again
+
+
+def _down(h, n):
+    """the n most telling points of a track (Douglas-Peucker order) plus its lowest point, like Glidar's own scorer"""
+    N = len(h)
+    if N <= n:
+        return h
+    k = math.cos(math.radians(h[0][1]))
+    X = np.array([q[2] * 111.2 * k for q in h])
+    Y = np.array([q[1] * 111.2 for q in h])
+    imp = np.zeros(N)
+    imp[0] = imp[-1] = 1e9
+    st = [(0, N - 1)]
+    while st:
+        a, b = st.pop()
+        if b - a < 2:
             continue
-        anc, prev = s_
-        dt = t - prev[0]
-        if dt > 600000:
-            s_[0] = q
-        elif dt > 0:
-            air = 30 <= _km(prev, q) / (dt / 3.6e6) <= 400
-            if not air and dt > 60000:
-                s_[0] = q
+        dx, dy = X[b] - X[a], Y[b] - Y[a]
+        L = math.hypot(dx, dy)
+        xs, ys = X[a + 1:b], Y[a + 1:b]
+        d = np.abs(dx * (Y[a] - ys) - dy * (X[a] - xs)) / L if L > 1e-6 else np.hypot(xs - X[a], ys - Y[a])
+        m = int(np.argmax(d)) + a + 1
+        imp[m] = d[m - a - 1]
+        st += [(a, m), (m, b)]
+    alts = np.array([q[3] if q[3] > 0 else 1e9 for q in h])
+    imp[int(np.argmin(alts))] = 1e9
+    ix = sorted(np.argsort(-imp, kind="stable")[:n])
+    return [h[i] for i in ix]
+
+
+def free_km(h):
+    """WeGlide-style free distance: start, up to 5 turnpoints, finish (6 legs), the finish no more than 1000 m below
+    the start. Same method as the distance on Glidar's glider card."""
+    if len(h) < 3:
+        return 0
+    p = _down(h, 220)
+    n = len(p)
+    la = np.radians([q[1] for q in p])
+    lo = np.radians([q[2] for q in p])
+    alt = np.array([q[3] for q in p], dtype=float)
+    dl = la[:, None] - la[None, :]
+    dn = lo[:, None] - lo[None, :]
+    D = 12742 * np.arcsin(np.sqrt(np.clip(np.sin(dl / 2) ** 2 + np.cos(la)[:, None] * np.cos(la)[None, :] * np.sin(dn / 2) ** 2, 0, 1)))
+    up = np.triu(np.ones((n, n), dtype=bool))          # i <= j: legs go forward in time
+    best = 0.0
+    for T in sorted(set((np.floor((alt + 1000) / 50) * 50).tolist())):
+        Lv = np.where(alt <= T, 0.0, -np.inf)
+        for _ in range(6):
+            Lv = np.max(np.where(up, Lv[:, None] + D, -np.inf), axis=0)
+        ok = (alt + 1000 >= T) & (alt + 1000 < T + 50)
+        if ok.any():
+            best = max(best, float(np.max(np.where(ok, Lv, -np.inf))))
+    return best
+
+
+def flown_since(c, since):
+    """km per aircraft since `since`: the free distance (as Glidar's glider card shows it) when numpy is there,
+    otherwise the track measured in steps of at least 3 km (no thermal circling), airborne parts only"""
+    tracks = {}
+    for dev, t, la, lo, al in c.execute("SELECT dev,t,lat,lon,alt FROM pts WHERE t>=? ORDER BY dev,t", (since,)):
+        tracks.setdefault(dev, []).append((t, la / 1e5, lo / 1e5, al or 0))
+    out = {}
+    for dev, h in tracks.items():
+        if np is not None:
+            key = (len(h), h[-1][0], since)
+            hit = FREE_C.get(dev)
+            if hit and hit[0] == key:
+                v = hit[1]
             else:
-                d = _km(anc, q)
-                if d >= 3:
-                    km[dev] = km.get(dev, 0) + d
-                    s_[0] = q
-        s_[1] = q
-    return {k: round(v, 1) for k, v in km.items() if v >= 1}
+                # only the airborne stretch matters: drop points before take-off and after landing (< 30 km/h)
+                fast = [i for i in range(1, len(h)) if h[i][0] > h[i - 1][0] and _km(h[i - 1], h[i]) / ((h[i][0] - h[i - 1][0]) / 3.6e6) >= 30]
+                v = free_km(h[max(0, fast[0] - 1):fast[-1] + 1]) if fast else 0
+                FREE_C[dev] = (key, v)
+        else:
+            v = 0.0
+            anc = prev = None
+            for q in h:
+                if anc is None:
+                    anc = prev = q
+                    continue
+                dt = q[0] - prev[0]
+                if dt > 600000 or (dt > 60000 and not 30 <= _km(prev, q) / (dt / 3.6e6) <= 400):
+                    anc = q
+                elif dt > 0:
+                    d = _km(anc, q)
+                    if d >= 3:
+                        v += d
+                        anc = q
+                prev = q
+        if v >= 1:
+            out[dev] = round(v, 1)
+    return out
 
 
 def _salt():

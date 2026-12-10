@@ -1,3 +1,6 @@
+## 0.9.10
+- Distance in the traffic list is now the WeGlide-style free distance (start, up to 5 turnpoints, finish; finish at most 1000 m below the start), the same number as on Glidar's glider card. Worked out only for tracks with new points.
+
 ## 0.9.9
 - Distance flown counts the track in steps of at least 3 km, so circling in thermals no longer inflates it (it came out about twice the real cross-country distance).
 
