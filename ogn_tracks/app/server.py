@@ -11,7 +11,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.8.8"
+VERSION = "0.8.9"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -1072,7 +1072,7 @@ def _flight_stats(s):
             while j < n - 1 and (circ[j] or any(circ[j:j + 8])):
                 j += 1
             seg = s[i:j + 1]; dur = s[j][0] - s[i][0]; gain = s[j][3] - s[i][3]
-            if dur >= 60 and gain >= 80 and gain / dur <= 15 and all(b[0] - a[0] <= 60 for a, b in zip(seg, seg[1:])):
+            if dur >= 60 and gain >= 80 and gain / dur <= 6 and all(b[0] - a[0] <= 60 for a, b in zip(seg, seg[1:])):
                 climbs.append((s[i][0], sum(f[1] for f in seg) / len(seg), sum(f[2] for f in seg) / len(seg),
                                s[i][3], s[j][3], round(gain / dur, 2), gain, dur, _windfit(seg)))
             i = j + 1

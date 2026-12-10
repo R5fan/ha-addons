@@ -1,5 +1,8 @@
+## 0.8.9
+- The statistics behind the heatmap keep their 6 m/s limit (very strong climbs are one-offs, e.g. under a developing Cb).
+
 ## 0.8.8
-- Live thermals and the OGN statistics behind the heatmap: climbs up to 15 m/s average are kept (Namibian thermals reach 9 m/s). Before, statistics dropped climbs above 6 m/s.
+- Live thermals: climbs up to 15 m/s average are kept (Namibian thermals can reach 9 m/s).
 
 ## 0.8.7
 - New /api/thermals: thermals that gliders circled in during the last 90 minutes (or up to a replay time with ?t=), grouped per thermal with climb rate, base and top height, number of gliders, wind drift and whether someone is circling in it now. Used by Glidar's live thermals layer.
