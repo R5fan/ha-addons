@@ -1,3 +1,9 @@
+## 0.9.0
+- Backup server. Run this add-on on a second Home Assistant (another network) as a backup for live tracks:
+  - On the backup set `primary_url` (address of the main server) and the same `admin_key` as the main server. It records OGN and ADS-B itself, copies trackers and phones (with their recent positions) from the main server every 2 minutes and polls the satellite trackers itself. It makes no statistics.
+  - On the main server set `backup_url` (public address of the backup). Glidar learns it from the main server and switches to the backup by itself when the main server doesn't answer.
+- New /api/sync (admin key) used by the backup.
+
 ## 0.8.9
 - The statistics behind the heatmap keep their 6 m/s limit (very strong climbs are one-offs, e.g. under a developing Cb).
 

@@ -11,7 +11,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.8.9"
+VERSION = "0.9.0"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -579,6 +579,14 @@ class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
+    def role_headers(self):
+        # Glidar learns the backup server from any answer of the main one, so it can switch when this server is gone
+        if OPT.get("backup_url"):
+            self.send_header("X-Glidar-Backup", OPT["backup_url"].rstrip("/"))
+        if OPT.get("primary_url"):
+            self.send_header("X-Glidar-Role", "backup")
+        self.send_header("Access-Control-Expose-Headers", "X-Glidar-Backup, X-Glidar-Role")
+
     def send_cached(self, hit):
         raw, gz = hit
         use = "gzip" in self.headers.get("Accept-Encoding", "")
@@ -587,6 +595,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Access-Control-Allow-Origin", OPT["cors_origin"])
         self.send_header("Cache-Control", "no-store")
+        self.role_headers()
         if use:
             self.send_header("Content-Encoding", "gzip")
         self.send_header("Content-Length", str(len(body)))
@@ -608,6 +617,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Access-Control-Allow-Origin", OPT["cors_origin"])
         self.send_header("Cache-Control", "no-store")
+        self.role_headers()
         if gz:
             self.send_header("Content-Encoding", "gzip")
         for k, v in (extra or {}).items():
@@ -748,7 +758,7 @@ class H(BaseHTTPRequestHandler):
                 if path == "/api/status":
                     day0 = now - 86400000
                     n_ac, n_pts = c.execute("SELECT COUNT(DISTINCT dev), COUNT(*) FROM pts WHERE t>?", (day0,)).fetchone()
-                    return self.send(200, dict(STATE, ok=True, version=VERSION, now=now,
+                    return self.send(200, dict(STATE, ok=True, version=VERSION, now=now, role="backup" if OPT.get("primary_url") else "main", backup_url=OPT.get("backup_url") or None, sync=SYNC if OPT.get("primary_url") else None,
                                                regions=[list(r) for r in OPT["regions"]],
                                                aircraft_24h=n_ac, points_24h=n_pts, fds=fd_count(), rss_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024),
                                                db_mb=round(os.path.getsize(DB) / 1e6, 1) if os.path.exists(DB) else 0))
@@ -814,6 +824,23 @@ class H(BaseHTTPRequestHandler):
                         return self.send(400, {"error": str(e) or "bbox=south,west,north,east"})
                     except Exception as e:
                         return self.send(502, {"error": "wind data not available: " + str(e)[:100]})
+                if path == "/api/sync":
+                    # for a backup server: trackers, phones and their recent positions (needs the admin key)
+                    if not OPT.get("admin_key") or (q.get("key") or [""])[0] != OPT["admin_key"]:
+                        return self.send(403, {"error": "wrong admin key"})
+                    try:
+                        since = max(now - 2 * 86400000, int(q.get("since", ["0"])[0]))
+                    except ValueError:
+                        since = now - 86400000
+                    shares = [dict(zip(("name", "pw", "dev", "label", "model", "reg", "tok"), r))
+                              for r in c.execute("SELECT name,pw,dev,label,model,reg,tok FROM shares")]
+                    phones = [dict(zip(("id", "dev", "label", "first", "last_t", "n"), r))
+                              for r in c.execute("SELECT id,dev,label,first,last_t,n FROM phones")]
+                    devs = sorted({x["dev"] for x in shares} | {x["dev"] for x in phones})
+                    pts = []
+                    for d in devs:
+                        pts += [[d] + list(r) for r in c.execute("SELECT t,lat,lon,alt FROM pts WHERE dev=? AND t>? ORDER BY t LIMIT 5000", (d, since))]
+                    return self.send(200, {"now": now, "shares": shares, "phones": phones, "pts": pts})
                 if path == "/api/thermals":
                     try:
                         te = int(q.get("t", [now])[0])
@@ -1146,7 +1173,70 @@ def sensor_loop():
         time.sleep(300)
 
 
+SYNC = {"ok": None, "t": 0, "err": None}
+
+
+def sync_loop():
+    """On a backup server: copy trackers and phones (with their recent positions) from the main server every 2 minutes,
+    so it can show them too when the main server is gone. Satellite trackers are then also polled here directly."""
+    base = (OPT.get("primary_url") or "").rstrip("/")
+    if not base:
+        return
+    since = 0
+    time.sleep(20)
+    while True:
+        try:
+            req = urllib.request.Request(f"{base}/api/sync?key={urllib.parse.quote(OPT.get('admin_key') or '')}&since={since}",
+                                         headers={"User-Agent": f"ogn-tracks/{VERSION} backup", "Accept-Encoding": "gzip"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                raw = r.read()
+                if r.headers.get("Content-Encoding") == "gzip":
+                    raw = gzip.decompress(raw)
+            d = json.loads(raw)
+            c = pool_get()
+            try:
+                names = set()
+                for x in d.get("shares", []):
+                    names.add(x["name"])
+                    c.execute("INSERT INTO shares(name,pw,dev,label,model,added,last_t,last_poll,err,reg,tok) VALUES(?,?,?,?,?,?,0,0,NULL,?,?) "
+                              "ON CONFLICT(name) DO UPDATE SET pw=excluded.pw,dev=excluded.dev,label=excluded.label,model=excluded.model,reg=excluded.reg,tok=excluded.tok",
+                              (x["name"], x["pw"], x["dev"], x["label"], x["model"], d["now"], x.get("reg"), x.get("tok")))
+                    share_meta(x["dev"], x["label"], x["model"], x.get("reg"))
+                for (n,) in c.execute("SELECT name FROM shares").fetchall():
+                    if n not in names:
+                        c.execute("DELETE FROM shares WHERE name=?", (n,))
+                ids = set()
+                for x in d.get("phones", []):
+                    ids.add(x["id"])
+                    c.execute("INSERT INTO phones VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET dev=excluded.dev,label=excluded.label,last_t=MAX(COALESCE(phones.last_t,0),COALESCE(excluded.last_t,0)),n=MAX(phones.n,excluded.n)",
+                              (x["id"], x["dev"], x["label"], x["first"], x["last_t"], x["n"]))
+                for (i,) in c.execute("SELECT id FROM phones").fetchall():
+                    if i not in ids:
+                        c.execute("DELETE FROM phones WHERE id=?", (i,))
+                pts = d.get("pts", [])
+                c.executemany("INSERT OR IGNORE INTO pts VALUES(?,?,?,?,?)", [tuple(p) for p in pts])
+                for dev in {p[0] for p in pts}:
+                    c.execute("INSERT INTO ac VALUES(?,1,?) ON CONFLICT(dev) DO UPDATE SET last=MAX(ac.last,excluded.last)", (dev, max(p[1] for p in pts if p[0] == dev)))
+                c.commit()
+            finally:
+                pool_put(c)
+            phones_load()
+            if pts:
+                since = max(since, max(p[1] for p in pts) - 60000)
+            if SYNC["ok"] is not True:
+                log(f"backup: synced with {base} ({len(names)} trackers, {len(ids)} phones)")
+            SYNC.update(ok=True, t=int(time.time() * 1000), err=None)
+        except Exception as e:
+            if SYNC["ok"] is not False or SYNC["err"] != str(e)[:200]:
+                log(f"backup: can't sync with {base}: {e}")
+            SYNC.update(ok=False, err=str(e)[:200])
+        time.sleep(120)
+
+
 def stats_loop():
+    if OPT.get("primary_url"):
+        log("backup server: no statistics here (the main server makes them)")
+        return
     time.sleep(90)
     salt = _salt()
     c = db_connect()   # one long-lived connection (see the note at the pool)
@@ -1853,6 +1943,8 @@ def cvk_fetch(slot):
 
 def convek_loop():
     global CVK
+    if OPT.get("primary_url"):
+        return
     try:
         with open(CVK_FILE) as fh:
             CVK = json.load(fh)
@@ -1918,7 +2010,9 @@ def main():
     db_init()
     ddb_reload()
     phones_load()
-    for fn in (flusher, ddb_loop, aprs_loop, adsb_loop, convek_loop, mapshare_loop, stats_loop, sensor_loop, fd_watchdog):
+    if OPT.get("primary_url"):
+        log(f"backup server for {OPT['primary_url']}")
+    for fn in (flusher, ddb_loop, aprs_loop, adsb_loop, convek_loop, mapshare_loop, stats_loop, sensor_loop, fd_watchdog, sync_loop):
         threading.Thread(target=fn, daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), H)
     if OPT["ssl"]:

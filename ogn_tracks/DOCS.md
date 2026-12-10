@@ -20,6 +20,8 @@ flight of the day, even if your phone only opened the map later.
 | `phone` | `true` | Accept positions from pilots' phones running Traccar Client (see below) |
 | `admin_key` | empty | Optional: if set, the tracker page asks for it before changes |
 | `phone_key` | empty | Optional: if set, phones must add `?key=…` to the server URL |
+| `backup_url` | empty | On the main server: public address of a backup server (see below) |
+| `primary_url` | empty | On a backup server: public address of the main server (see below) |
 
 Pilots who set "no tracking" in their FLARM or in the OGN device database are never stored. Registrations
 and competition numbers are only shown for devices that allow identification.
@@ -57,6 +59,17 @@ The address is remembered on that device. Use `?trk=off` to forget it.
 
 Times are Unix milliseconds. IDs are the 6-character FLARM/OGN address.
 
+
+## Backup server
+
+A second Home Assistant on another network can keep live tracks going when the main server is down.
+
+1. On the second Home Assistant, add this repository and install the add-on.
+2. Give it its own public HTTPS address (for example `tracks2.glidar.org` with its own Cloudflare tunnel).
+3. In its options set `primary_url` to the main server's address (e.g. `https://tracks.glidar.org`) and `admin_key` to the **same** key as the main server.
+4. On the main server set `backup_url` to the backup's address and restart it.
+
+The backup records OGN and ADS-B itself, copies satellite trackers and phones (with their recent positions) from the main server every 2 minutes and polls the satellite trackers itself. It makes no statistics or heatmap data. Glidar learns the backup's address from the main server and switches to it on its own when the main server stops answering, then switches back. Phones keep sending to the main server; Traccar Client buffers positions while the main server is down and sends them when it is back.
 
 ## Phones as trackers (Traccar Client)
 
