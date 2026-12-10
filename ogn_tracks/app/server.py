@@ -11,7 +11,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.8.6"
+VERSION = "0.8.7"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -814,6 +814,13 @@ class H(BaseHTTPRequestHandler):
                         return self.send(400, {"error": str(e) or "bbox=south,west,north,east"})
                     except Exception as e:
                         return self.send(502, {"error": "wind data not available: " + str(e)[:100]})
+                if path == "/api/thermals":
+                    try:
+                        te = int(q.get("t", [now])[0])
+                    except ValueError:
+                        te = now
+                    te = min(te, now)
+                    return self.send(200, live_thermals(c, te))
                 if path == "/api/origins":
                     # which airfield each aircraft took off from today: the field nearest to its first positions of
                     # the day (within 4 km). Glidar sends its list of fields; takeoffs don't change, so answers are kept.
@@ -969,6 +976,85 @@ def _windfit(seg):
     if vt <= 0:
         return None
     return (round(sum(c[0] * (c[2] - tm) for c in cents) / vt, 2), round(sum(c[1] * (c[2] - tm) for c in cents) / vt, 2))
+
+
+def _climbs(s, mindur=60, mingain=80):
+    """Circling climbs in one flight s=[(t, lat, lon, alt)] (>= 4 s apart): (t0, t1, lat, lon, a0, a1, rate, lat_top, lon_top, wind)."""
+    n = len(s); turn = [0.0] * n
+    for i in range(1, n - 1):
+        d = (_hd(s[i], s[i + 1]) - _hd(s[i - 1], s[i]) + 540) % 360 - 180
+        dt = s[i + 1][0] - s[i - 1][0]
+        turn[i] = d / (dt / 2) if dt else 0
+    circ = [abs(sum(turn[max(0, i - 3):i + 3]) / max(1, len(turn[max(0, i - 3):i + 3]))) > 6 for i in range(n)]
+    out = []; i = 0
+    while i < n - 1:
+        if circ[i]:
+            j = i
+            while j < n - 1 and (circ[j] or any(circ[j:j + 8])):
+                j += 1
+            while j > i and not circ[j]:      # end the climb at the last circle, not on the straight after it
+                j -= 1
+            seg = s[i:j + 1]; dur = s[j][0] - s[i][0]; gain = s[j][3] - s[i][3]
+            if dur >= mindur and gain >= mingain and gain / dur <= 8 and all(b[0] - a[0] <= 60 for a, b in zip(seg, seg[1:])):
+                top = [f for f in seg if f[0] >= s[j][0] - 60]     # the last minute of circling: where the thermal is now
+                out.append((s[i][0], s[j][0], sum(f[1] for f in seg) / len(seg), sum(f[2] for f in seg) / len(seg), s[i][3], s[j][3],
+                            round(gain / dur, 2), sum(f[1] for f in top) / len(top), sum(f[2] for f in top) / len(top), _windfit(seg)))
+            i = j + 1
+        else:
+            i += 1
+    return out
+
+
+LTH_CACHE = {}   # (end minute) -> live thermals
+
+
+def live_thermals(c, t_end, span=90 * 60000):
+    """Thermals that gliders circled in during the span before t_end, from all stored tracks. Climbs within
+    1.2 km and 20 minutes of each other are one thermal; each one lists who used it, how well, from what height to what height."""
+    key = t_end // 30000
+    if key in LTH_CACHE:
+        return LTH_CACHE[key]
+    skip = {d for (d,) in c.execute("SELECT dev FROM ddb WHERE tracked=0")}
+    rows = c.execute("SELECT p.dev,p.t,p.lat,p.lon,p.alt FROM pts p JOIN ac a ON a.dev=p.dev WHERE a.typ=1 AND p.t>=? AND p.t<=? ORDER BY p.dev,p.t",
+                     (t_end - span, t_end)).fetchall()
+    by = {}
+    for dev, t, la, lo, al in rows:
+        if dev in skip or al <= 0:
+            continue
+        L = by.setdefault(dev, [])
+        if not L or t - L[-1][0] * 1000 >= 4000:
+            L.append((t / 1000, la / 1e5, lo / 1e5, al))
+    cl = []
+    for dev, L in by.items():
+        if len(L) < 12:
+            continue
+        for t0, t1, la, lo, a0, a1, r, lat_, lot_, w in _climbs(L, 40, 50):
+            live = L[-1][0] - t1 < 45 and t_end / 1000 - L[-1][0] < 90
+            cl.append({"dev": dev, "t0": int(t0 * 1000), "t1": int(t1 * 1000), "la": lat_, "lo": lot_, "a0": int(a0), "a1": int(a1),
+                       "r": r, "w": w, "live": live})
+    cl.sort(key=lambda x: -x["t1"])
+    th = []
+    for x in cl:
+        for g in th:
+            if abs(g["t1"] - x["t1"]) < 20 * 60000 and _km((0, g["la"], g["lo"]), (0, x["la"], x["lo"])) < 1.2:
+                g["c"].append(x); break
+        else:
+            th.append({"la": x["la"], "lo": x["lo"], "t1": x["t1"], "c": [x]})
+    out = []
+    for g in th:
+        cs = g["c"]; best = max(cs, key=lambda x: x["r"]); ws = [x["w"] for x in cs if x["w"]]
+        out.append({"la": round(g["la"], 5), "lo": round(g["lo"], 5), "t0": min(x["t0"] for x in cs), "t1": max(x["t1"] for x in cs),
+                    "r": round(sum(x["r"] for x in cs) / len(cs), 1), "rmax": best["r"], "a0": min(x["a0"] for x in cs), "a1": max(x["a1"] for x in cs),
+                    "live": any(x["live"] for x in cs), "n": len({x["dev"] for x in cs}),
+                    "w": [round(sum(w[0] for w in ws) / len(ws), 1), round(sum(w[1] for w in ws) / len(ws), 1)] if ws else None,
+                    "c": [{"dev": x["dev"], "r": x["r"], "a0": x["a0"], "a1": x["a1"], "t1": x["t1"], "live": x["live"]} for x in cs[:8]]})
+    res = {"now": t_end, "th": out}
+    LTH_CACHE[key] = res
+    for k_ in [k_ for k_ in LTH_CACHE if k_ < key - 4]:
+        LTH_CACHE.pop(k_, None)
+    if len(LTH_CACHE) > 40:
+        LTH_CACHE.pop(next(iter(LTH_CACHE)))
+    return res
 
 
 def _flight_stats(s):

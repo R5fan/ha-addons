@@ -1,3 +1,6 @@
+## 0.8.7
+- New /api/thermals: thermals that gliders circled in during the last 90 minutes (or up to a replay time with ?t=), grouped per thermal with climb rate, base and top height, number of gliders, wind drift and whether someone is circling in it now. Used by Glidar's live thermals layer.
+
 ## 0.8.6
 - Admin page: phones now show up as soon as they contact the server, even when none of their positions could be kept, with the last contact time and why positions were dropped (not GPS accuracy, phone clock off, outside the recorded areas). The first contact of each phone is also written to the log.
 
