@@ -1,3 +1,6 @@
+## 0.9.11
+- Free distance uses less CPU: the list is refreshed every 5 minutes (was 2) and each glider's distance is worked out again at most every 10 minutes.
+
 ## 0.9.10
 - Distance in the traffic list is now the WeGlide-style free distance (start, up to 5 turnpoints, finish; finish at most 1000 m below the start), the same number as on Glidar's glider card. Worked out only for tracks with new points.
 

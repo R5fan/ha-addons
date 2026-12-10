@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.10"
+VERSION = "0.9.11"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -956,12 +956,12 @@ class H(BaseHTTPRequestHandler):
                     rows = c.execute("SELECT name,dev,label,model,last_t,last_poll,err FROM shares ORDER BY name").fetchall()
                     return self.send(200, {"shares": [dict(zip(("name", "dev", "label", "model", "last_t", "last_poll", "err"), r)) for r in rows]})
                 if path == "/api/flown":
-                    # distance flown since `since` (ms, Glidar sends local midnight) per aircraft, in km; cached 2 minutes
+                    # free distance since `since` (ms, Glidar sends local midnight) per aircraft, in km; cached 5 minutes
                     since = qint(q, "since", now - 86400000)
                     since = max(since, now - 36 * 3600000)
                     key = since // 60000
                     hit = FLOWN.get(key)
-                    if not hit or now - hit[0] > 120000:
+                    if not hit or now - hit[0] > 300000:
                         hit = (now, flown_since(c, since))
                         FLOWN.clear()
                         FLOWN[key] = hit
@@ -1132,13 +1132,14 @@ def flown_since(c, since):
         if np is not None:
             key = (len(h), h[-1][0], since)
             hit = FREE_C.get(dev)
-            if hit and hit[0] == key:
+            # a glider's free distance is worked out again at most every 10 minutes, and only when it has new points
+            if hit and (hit[0] == key or (hit[0][2] == since and time.time() - hit[2] < 600)):
                 v = hit[1]
             else:
                 # only the airborne stretch matters: drop points before take-off and after landing (< 30 km/h)
                 fast = [i for i in range(1, len(h)) if h[i][0] > h[i - 1][0] and _km(h[i - 1], h[i]) / ((h[i][0] - h[i - 1][0]) / 3.6e6) >= 30]
                 v = free_km(h[max(0, fast[0] - 1):fast[-1] + 1]) if fast else 0
-                FREE_C[dev] = (key, v)
+                FREE_C[dev] = (key, v, time.time())
         else:
             v = 0.0
             anc = prev = None
