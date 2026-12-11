@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.13"
+VERSION = "0.9.14"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -971,7 +971,7 @@ class H(BaseHTTPRequestHandler):
                         hit = (now, flown_since(c, since))
                         FLOWN.clear()
                         FLOWN[key] = hit
-                    return self.send(200, {"now": now, "since": since, "km": hit[1]})
+                    return self.send(200, {"now": now, "since": since, "km": hit[1], "dur": {k: DUR[k] for k in hit[1] if k in DUR}})
                 if path == "/api/recent":
                     age = qint(q, "age", 1800) * 1000
                     out = {}
@@ -1072,6 +1072,7 @@ FLOWN = {}
 
 
 FREE_C = {}   # dev -> (number of points, last time, km): only tracks with new points are worked out again
+DUR = {}      # dev -> seconds in the air today (for the average speed)
 
 
 def _down(h, n):
@@ -1140,12 +1141,13 @@ def flown_since(c, since):
             hit = FREE_C.get(dev)
             # a glider's free distance is worked out again at most every 10 minutes, and only when it has new points
             if hit and (hit[0] == key or (hit[0][2] == since and time.time() - hit[2] < 600)):
-                v = hit[1]
+                v, du = hit[1], hit[3]
             else:
                 # only the airborne stretch matters: drop points before take-off and after landing (< 30 km/h)
                 fast = [i for i in range(1, len(h)) if h[i][0] > h[i - 1][0] and _km(h[i - 1], h[i]) / ((h[i][0] - h[i - 1][0]) / 3.6e6) >= 30]
                 v = free_km(h[max(0, fast[0] - 1):fast[-1] + 1]) if fast else 0
-                FREE_C[dev] = (key, v, time.time())
+                du = round((h[fast[-1]][0] - h[max(0, fast[0] - 1)][0]) / 1000) if fast else 0     # seconds in the air
+                FREE_C[dev] = (key, v, time.time(), du)
         else:
             v = 0.0
             anc = prev = None
@@ -1164,6 +1166,8 @@ def flown_since(c, since):
                 prev = q
         if v >= 1:
             out[dev] = round(v, 1)
+            if np is not None and du:
+                DUR[dev] = du
     return out
 
 

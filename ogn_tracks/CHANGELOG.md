@@ -1,3 +1,6 @@
+## 0.9.14
+- /api/flown also gives each glider's time in the air today ("dur", seconds), so Glidar can show the average speed (free distance over flying time).
+
 ## 0.9.13
 - /api/sat/info also lists how many satellite pictures are stored per day (UTC date) for that area.
 
