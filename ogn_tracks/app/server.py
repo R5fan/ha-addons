@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.12"
+VERSION = "0.9.13"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -668,7 +668,13 @@ class H(BaseHTTPRequestHandler):
                 SAT.SEEN[a[0]] = time.time()
                 t = SAT.latest()
                 ready = bool(t) and (a[0], t) in SAT.CACHE
-                return self.send(200, {"ok": bool(t), "t": t, "ready": ready, "area": [round(x, 4) for x in a[1:5]],
+                d = SAT.DIRS.get(a[0])
+                days = {}
+                if d and os.path.isdir(d):
+                    for n in os.listdir(d):
+                        if n.endswith(".c.webp"):
+                            days[n[:8]] = days.get(n[:8], 0) + 1
+                return self.send(200, {"ok": bool(t), "t": t, "ready": ready, "area": [round(x, 4) for x in a[1:5]], "stored": days,
                                        "error": SAT.STATE["error"], "build_s": SAT.STATE["build_s"]})
             la_s, lo_w, la_n, lo_e = (float(x) for x in g("bbox", "").split(","))
             a = SAT.area_for((la_s + la_n) / 2, (lo_w + lo_e) / 2)
