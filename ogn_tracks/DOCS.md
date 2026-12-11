@@ -22,6 +22,7 @@ flight of the day, even if your phone only opened the map later.
 | `phone_key` | empty | Optional: if set, phones must add `?key=…` to the server URL |
 | `backup_url` | empty | On the main server: public address of a backup server (see below) |
 | `primary_url` | empty | On a backup server: public address of the main server (see below) |
+| `auto_update` | `true` | On a backup server: update this add-on by itself when the main server runs a newer version. On demand: `/api/selfupdate?key=<admin key>` |
 | `sat` | `true` | Prepare the Meteosat cloud pictures for Glidar ("Clouds on map" and "Live satellite") |
 | `sat_regions` | Namibia 650 km, Benelux 330 km | Areas for the cloud pictures: `latitude,longitude,radius_km`. The main server keeps all daylight pictures of yesterday and today on disk for replay (about 0.5 to 1 GB) |
 

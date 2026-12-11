@@ -1,3 +1,6 @@
+## 0.9.15
+- Backup server updates itself: when the main server runs a newer Glidar (seen in the 2-minute sync), the backup reloads the add-on store and updates its own add-on (option `auto_update`, on by default; at most one try per 30 minutes). On demand: `https://<backup>/api/selfupdate?key=<admin key>`. The add-on now asks for Supervisor access (manager role) to be able to do this; Home Assistant shows that as a lower security rating.
+
 ## 0.9.14
 - /api/flown also gives each glider's time in the air today ("dur", seconds), so Glidar can show the average speed (free distance over flying time).
 

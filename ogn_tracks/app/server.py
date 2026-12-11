@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.14"
+VERSION = "0.9.15"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -829,10 +829,17 @@ class H(BaseHTTPRequestHandler):
                 if path == "/api/status":
                     day0 = now - 86400000
                     n_ac, n_pts = c.execute("SELECT COUNT(DISTINCT dev), COUNT(*) FROM pts WHERE t>?", (day0,)).fetchone()
-                    return self.send(200, dict(STATE, ok=True, version=VERSION, now=now, role="backup" if OPT.get("primary_url") else "main", backup_url=OPT.get("backup_url") or None, sync=SYNC if OPT.get("primary_url") else None,
+                    return self.send(200, dict(STATE, ok=True, version=VERSION, now=now, role="backup" if OPT.get("primary_url") else "main", backup_url=OPT.get("backup_url") or None, sync=SYNC if OPT.get("primary_url") else None, auto_update=UPD["msg"] if OPT.get("primary_url") else None,
                                                regions=[list(r) for r in OPT["regions"]],
                                                aircraft_24h=n_ac, points_24h=n_pts, fds=fd_count(), rss_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024),
                                                db_mb=round(os.path.getsize(DB) / 1e6, 1) if os.path.exists(DB) else 0))
+                if path == "/api/selfupdate":
+                    # on demand (admin key): this backup checks the add-on store now and updates itself if there is a newer Glidar
+                    if not OPT.get("admin_key") or q.get("key", [""])[0] != OPT.get("admin_key"):
+                        return self.send(403, {"error": "admin key"})
+                    UPD["t"] = 0
+                    self_update("on request")
+                    return self.send(200, {"ok": True, "version": VERSION, "result": UPD["msg"] or "nothing newer in the add-on store"})
                 if path == "/api/convek":
                     with CVK_LOCK:
                         return self.send(200, CVK if CVK.get("fields") else {"ok": False, "errors": CVK.get("errors", []), "bbox": OPT["convek_bbox"],
@@ -912,7 +919,7 @@ class H(BaseHTTPRequestHandler):
                     pts = []
                     for d in devs:
                         pts += [[d] + list(r) for r in c.execute("SELECT t,lat,lon,alt FROM pts WHERE dev=? AND t>? ORDER BY t LIMIT 5000", (d, since))]
-                    return self.send(200, {"now": now, "shares": shares, "phones": phones, "pts": pts})
+                    return self.send(200, {"now": now, "shares": shares, "phones": phones, "pts": pts, "version": VERSION})
                 if path == "/api/thermals":
                     try:
                         te = int(q.get("t", [now])[0])
@@ -1388,6 +1395,49 @@ def sensor_loop():
 SYNC = {"ok": None, "t": 0, "err": None}
 
 
+def _ver(v):
+    try:
+        return tuple(int(x) for x in str(v).split("."))
+    except Exception:
+        return ()
+
+
+UPD = {"t": 0, "msg": None}
+
+
+def _sup(method, path, timeout=60):
+    """call the Home Assistant Supervisor (needs hassio_api and the manager role, see config.yaml)"""
+    tok = os.environ.get("SUPERVISOR_TOKEN")
+    if not tok:
+        raise RuntimeError("no Supervisor access")
+    req = urllib.request.Request("http://supervisor" + path, method=method, headers={"Authorization": "Bearer " + tok})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read() or b"{}")
+
+
+def self_update(want):
+    """backup server: when the main server runs a newer Glidar, update this add-on too (option auto_update), so the
+    backup's owner never has to. At most one try per 30 minutes; Home Assistant restarts the add-on afterwards."""
+    if not OPT.get("auto_update", True) or time.time() - UPD["t"] < 1800:
+        return
+    UPD["t"] = time.time()
+    try:
+        _sup("POST", "/store/reload", timeout=120)                    # fetch the add-on list again from GitHub
+        slug = (_sup("GET", "/addons/self/info").get("data") or {}).get("slug")
+        info = (_sup("GET", f"/store/addons/{slug}").get("data") or {})
+        latest = info.get("version_latest") or info.get("version")
+        if _ver(latest) <= _ver(VERSION):
+            UPD["msg"] = f"already up to date ({VERSION})" if want == "on request" else f"main server has {want}, the add-on store still offers {latest}: will try again later"
+            log("auto update:", UPD["msg"])
+            return
+        log(f"auto update: main server runs {want}, updating this backup from {VERSION} to {latest}")
+        UPD["msg"] = f"updating to {latest}"
+        threading.Thread(target=lambda: _sup("POST", f"/store/addons/{slug}/update", timeout=3600), daemon=True).start()
+    except Exception as e:
+        UPD["msg"] = f"could not update: {e}"
+        log("auto update:", UPD["msg"])
+
+
 def sync_loop():
     """On a backup server: copy trackers and phones (with their recent positions) from the main server every 2 minutes,
     so it can show them too when the main server is gone. Satellite trackers are then also polled here directly."""
@@ -1405,6 +1455,8 @@ def sync_loop():
                 if r.headers.get("Content-Encoding") == "gzip":
                     raw = gzip.decompress(raw)
             d = json.loads(raw)
+            if _ver(d.get("version")) > _ver(VERSION):
+                self_update(d.get("version"))
             c = pool_get()
             try:
                 names = set()

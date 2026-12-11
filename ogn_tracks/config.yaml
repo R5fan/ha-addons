@@ -1,5 +1,5 @@
 name: Glidar
-version: "0.9.14"
+version: "0.9.15"
 slug: ogn_tracks
 description: Records glider tracks from the Open Glider Network and serves them to the thermal maps
 url: https://github.com/R5fan/ha-addons
@@ -11,6 +11,8 @@ init: false
 startup: application
 boot: auto
 homeassistant_api: true
+hassio_api: true
+hassio_role: manager
 map:
   - ssl:ro
   - media:rw
@@ -47,6 +49,7 @@ options:
   phone_key: ""
   admin_key: ""
   sat: true
+  auto_update: true
   sat_regions:
     - "-23.43,18.27,650"
     - "50.8,4.6,330"
@@ -84,5 +87,6 @@ schema:
   backup_url: str?
   primary_url: str?
   sat: bool?
+  auto_update: bool?
   sat_regions:
     - str?
