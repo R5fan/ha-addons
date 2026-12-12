@@ -1,3 +1,7 @@
+## 0.9.17
+
+- Reports its version correctly again (0.9.16 still said 0.9.15), so the backup server sees the newer version and updates itself.
+
 ## 0.9.16
 
 - Clouds on map: clouds are moved back to where they really are (Meteosat sees them at an angle, so they appeared a few km too far from the equator), and their shadows fall from an estimated cloud height, so they lie beside the clouds in the morning and late afternoon.
