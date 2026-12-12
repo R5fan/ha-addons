@@ -1,3 +1,7 @@
+## 0.9.37
+
+- The free distance on the glider card (worked out on the server) now ignores points from another continent under the same ID and points the glider could not have reached (over 350 km/h). Two Namibian gliders showed 51,000 km.
+
 ## 0.9.36
 
 - Cloud shadows a little lighter, most of all with a low sun: 62 % around midday, 44 % late in the day (were 70 % and 56 %).

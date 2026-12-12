@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.36"
+VERSION = "0.9.37"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -1195,6 +1195,30 @@ def free_km(h):
     return best
 
 
+def sane_track(h):
+    """points (t, lat, lon, alt) in degrees: only those of one region (the same ID can fly on two continents) and none
+    the glider could not have reached from the point before (over 350 km/h)"""
+    if len(OPT["regions"]) > 1 and h and (max(q[1] for q in h) - min(q[1] for q in h) > 9 or max(q[2] for q in h) - min(q[2] for q in h) > 9):
+        reg = [region_of(q[1], q[2]) for q in h]
+        g = max(set(reg), key=reg.count)
+        la0, lo0 = OPT["regions"][g][:2]
+        h = [q for q in h if hav(q[1], q[2], la0, lo0) < 2500]
+    out, rej = [], 0
+    for q in h:
+        if out:
+            dt = (q[0] - out[-1][0]) / 3.6e6
+            if dt <= 0:
+                continue
+            if _km(out[-1], q) / dt > 350:
+                rej += 1
+                if rej < 3:
+                    continue
+                out.pop()
+            rej = 0
+        out.append(q)
+    return out
+
+
 def flown_since(c, since):
     """km per aircraft since `since`: the free distance (as Glidar's glider card shows it) when numpy is there,
     otherwise the track measured in steps of at least 3 km (no thermal circling), airborne parts only"""
@@ -1203,6 +1227,9 @@ def flown_since(c, since):
         tracks.setdefault(dev, []).append((t, la / 1e5, lo / 1e5, al or 0))
     out = {}
     for dev, h in tracks.items():
+        h = sane_track(h)
+        if not h:
+            continue
         if np is not None:
             key = (len(h), h[-1][0], since)
             hit = FREE_C.get(dev)
