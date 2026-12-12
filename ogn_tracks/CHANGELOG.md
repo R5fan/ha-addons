@@ -1,3 +1,7 @@
+## 0.9.18
+
+- Backup self-update: if Home Assistant refuses to let the add-on update itself, it now switches on Home Assistant's own "Auto update" for the add-on instead (which then installs new versions on its own), and the status shows what happened instead of staying at "updating".
+
 ## 0.9.17
 
 - Reports its version correctly again (0.9.16 still said 0.9.15), so the backup server sees the newer version and updates itself.

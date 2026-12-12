@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.17"
+VERSION = "0.9.18"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -1432,7 +1432,29 @@ def self_update(want):
             return
         log(f"auto update: main server runs {want}, updating this backup from {VERSION} to {latest}")
         UPD["msg"] = f"updating to {latest}"
-        threading.Thread(target=lambda: _sup("POST", f"/store/addons/{slug}/update", timeout=3600), daemon=True).start()
+
+        def go():
+            # 1) ask the Supervisor to update this add-on; it may refuse an add-on updating itself
+            try:
+                _sup("POST", f"/store/addons/{slug}/update", timeout=3600)
+                return
+            except Exception as e:
+                err = e.read().decode("utf-8", "replace")[:200] if hasattr(e, "read") else str(e)
+                log("auto update: direct update refused:", err)
+            # 2) then switch on Home Assistant's own "Auto update" for this add-on: the Supervisor then installs the
+            #    new version itself on its next round (usually within a few hours)
+            try:
+                req = urllib.request.Request("http://supervisor/addons/self/options", method="POST",
+                                             data=json.dumps({"auto_update": True}).encode(),
+                                             headers={"Authorization": "Bearer " + os.environ.get("SUPERVISOR_TOKEN", ""),
+                                                      "Content-Type": "application/json"})
+                urllib.request.urlopen(req, timeout=60).read()
+                UPD["msg"] = f"{latest} available; Home Assistant's Auto update switched on, it installs it on its next round"
+            except Exception as e:
+                err = e.read().decode("utf-8", "replace")[:200] if hasattr(e, "read") else str(e)
+                UPD["msg"] = f"could not update to {latest}: {err}"
+            log("auto update:", UPD["msg"])
+        threading.Thread(target=go, daemon=True).start()
     except Exception as e:
         UPD["msg"] = f"could not update: {e}"
         log("auto update:", UPD["msg"])
