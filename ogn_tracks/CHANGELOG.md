@@ -1,3 +1,7 @@
+## 0.9.39
+
+- A new satellite picture is announced to pages only once it is ready: until then pages keep the previous one, and the new one is made in the background. Before, every page waited 20-40 s for it with an old or empty cloud layer.
+
 ## 0.9.38
 
 - Cloud tiles tell how long they took (Server-Timing: making or reading the picture, cutting the tile), for Glidar's debug overlay (?debug=1).

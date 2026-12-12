@@ -365,6 +365,32 @@ def build(area, t):
     return {"photo": photo, "clouds": clouds, "used": time.time(), "fake": fake}
 
 
+READY = {}          # area -> newest picture time that is ready (in memory or on disk)
+KICK = set()
+
+
+def ready_or_kick(area, t):
+    """The time pages should use now: t when its picture is ready, otherwise the newest ready one while t is made in the
+    background (making one takes 20-40 s; pages would otherwise wait for it with an empty or old layer)"""
+    if (area[0], t) in CACHE or on_disk(area, t):
+        READY[area[0]] = max(READY.get(area[0], ""), t)
+        return t
+    with LOCK:
+        go = (area[0], t) not in KICK
+        KICK.add((area[0], t))
+    if go:
+        def run():
+            try:
+                get(area, t)
+            except Exception as e:
+                log("sat: background picture", t, e)
+            finally:
+                with LOCK:
+                    KICK.discard((area[0], t))
+        threading.Thread(target=run, daemon=True).start()
+    return READY.get(area[0]) or t
+
+
 def get(area, t):
     key = (area[0], t)
     with LOCK:
@@ -388,6 +414,8 @@ def get(area, t):
         with LOCK:
             CACHE[key] = e
             LOCKS.pop(key, None)
+            if t > READY.get(area[0], ""):
+                READY[area[0]] = t
             while len(CACHE) > KEEP:
                 old = min(CACHE, key=lambda k: CACHE[k]["used"])
                 del CACHE[old]
