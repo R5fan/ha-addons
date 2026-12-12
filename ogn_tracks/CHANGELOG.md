@@ -1,3 +1,7 @@
+## 0.9.20
+
+- A glider's ADS-B transponder (or a phone whose identifier is not the registration) that keeps flying right next to an OGN glider for 5 minutes, with no other glider that close, now joins that glider's track instead of showing up as a second, unnamed aircraft. Earlier positions move along.
+
 ## 0.9.19
 
 - Clouds on map at night now also work on cold winter nights (Benelux): the clouds are taken from the GeoColour picture as well, as the infrared thresholds were set for warm Namibian ground and saw nothing.

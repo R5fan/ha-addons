@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.19"
+VERSION = "0.9.20"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -130,6 +130,7 @@ def db_init():
         lon INTEGER NOT NULL, alt INTEGER NOT NULL, PRIMARY KEY(dev, t)) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS pts_t ON pts(t);
     CREATE TABLE IF NOT EXISTS ac(dev TEXT PRIMARY KEY, typ INTEGER, last INTEGER);
+    CREATE TABLE IF NOT EXISTS adsb_alias(hx TEXT PRIMARY KEY, dev TEXT);
     CREATE TABLE IF NOT EXISTS ddb(dev TEXT PRIMARY KEY, reg TEXT, cn TEXT, model TEXT,
         tracked INTEGER, identified INTEGER);
     CREATE TABLE IF NOT EXISTS stat_days(day TEXT PRIMARY KEY, flights INTEGER, done INTEGER);
@@ -182,6 +183,7 @@ def tz_off(t, lat):
 BUF, BUF_LOCK = [], threading.Lock()
 ACT = {}          # dev -> type (pending upsert)
 LAST = {}         # dev -> (t, lat, lon) last stored
+LASTALT = {}      # dev -> altitude (m) of that last OGN position
 NOTRACK = set()   # devices that opted out in the DDB
 DDB = {}          # dev -> (reg, cn, model, identified)
 GLIDERS = set()   # devices the DDB lists as glider / motor glider (aircraft_type 1)
@@ -348,6 +350,7 @@ def handle(line):
     if l and (t - l[0] < OPT["min_interval_s"] * 1000 or (l[1] == la and l[2] == lo)):
         return
     LAST[dev] = (t, la, lo)
+    LASTALT[dev] = alt
     with BUF_LOCK:
         BUF.append((dev, t, la, lo, round(alt)))
         ACT[dev] = typ
@@ -1870,6 +1873,7 @@ def phone_ingest(q, body):
         rows.append((dev, t, round(la * 1e5), round(lo * 1e5), round(al if al is not None else 0)))
     phone_note(ident, dev, len(pts), len(rows), why)
     if rows:
+        dev = phone_pair(ident, dev, rows)
         with BUF_LOCK:
             BUF.extend(rows)
             ACT[dev] = 1
@@ -1885,6 +1889,82 @@ def phone_ingest(q, body):
         finally:
             pool_put(c)
     return len(rows), dev
+
+
+PAIR = {}         # extra source dev -> [OGN dev it flies with, matching reports, first match time, last match time]
+
+
+def flies_with(src, t, la, lo, al):
+    """Is this extra source (a phone or an ADS-B transponder) flying right next to an OGN glider, within about 120 m and 80 m
+    height, with no other glider that close, for at least 5 minutes (10 matching reports 20 s or more apart)? Returns
+    that glider's dev once it is sure."""
+    cosl = math.cos(math.radians(la / 1e5))
+    near = []
+    for d, (tl, lla, llo) in list(LAST.items()):
+        dt = abs(tl - t) / 1000
+        if d == src or d not in LASTALT or d in PHONE_META or d in SHARE_META or dt > 10:
+            continue
+        dist = math.hypot((lla - la) * 1.112, (llo - lo) * 1.112 * cosl)
+        if dist < 120 + 30 * dt and abs(LASTALT[d] - al) < 80:   # the OGN position may be a few seconds older
+            near.append(d)
+    best = near[0] if len(near) == 1 else None   # two gliders that close (a gaggle): this report decides nothing
+    p = PAIR.get(src)
+    if len(near) > 1:
+        return None
+    if not best:
+        if p and t - p[3] > 120000:
+            PAIR.pop(src, None)
+        return None
+    if not p or p[0] != best:
+        PAIR[src] = [best, 1, t, t]
+        return None
+    if t - p[3] >= 20000:
+        p[1] += 1
+        p[3] = t
+    if p[1] < 10 or t - p[2] < 300000:
+        return None
+    PAIR.pop(src, None)
+    return best
+
+
+def move_track(old, new):
+    """Positions stored (and waiting to be stored) under one dev go to another"""
+    with BUF_LOCK:
+        BUF[:] = [(new,) + r[1:] if r[0] == old else r for r in BUF]
+    c = pool_get()
+    try:
+        c.execute("INSERT OR IGNORE INTO pts SELECT ?,t,lat,lon,alt FROM pts WHERE dev=?", (new, old))
+        c.execute("DELETE FROM pts WHERE dev=?", (old,))
+        c.commit()
+    finally:
+        pool_put(c)
+
+
+def phone_pair(ident, dev, rows):
+    """A phone whose identifier is not a glider registration gets a track of its own. If it keeps flying right next to
+    an OGN glider, it is that glider's phone: from then on its positions join that glider's track, and what it sent
+    before moves there too. Returns the dev to use."""
+    if dev not in PHONE_META:
+        return dev
+    t, la, lo, al = max(rows, key=lambda r: r[1])[1:]
+    best = flies_with(dev, t, la, lo, al)
+    if not best:
+        return dev
+    k = ident.strip().lower()
+    with PHONE_LOCK:
+        PHONE_IDS[k] = best
+        PHONE_META.pop(dev, None)
+    move_track(dev, best)
+    c = pool_get()
+    try:
+        c.execute("UPDATE phones SET dev=? WHERE dev=?", (best, dev))
+        c.commit()
+    finally:
+        pool_put(c)
+    PHONE_LAST[best] = max(PHONE_LAST.pop(dev, 0), PHONE_LAST.get(best, 0))
+    reg = (DDB.get(best) or ("",))[0] or best
+    log(f"phone '{ident.strip()[:40]}' flies with {reg}: its positions now join that glider's track")
+    return best
 
 
 PHONE_SEEN = {}   # identifier -> last contact: time, received, stored, reasons (also when nothing could be stored)
@@ -1907,6 +1987,8 @@ def phones_load():
         for i, dev, label, lt in c.execute("SELECT id,dev,label,last_t FROM phones").fetchall():
             if not DDB.get(dev):
                 PHONE_META[dev] = label
+            elif not reg_dev(label):
+                PHONE_IDS[i] = dev   # paired with a glider while flying (see phone_pair)
             PHONE_LAST[dev] = lt or 0
     finally:
         pool_put(c)
@@ -2073,6 +2155,7 @@ def mapshare_loop():
 # OGN has nothing recent. Only gliders: ADS-B category B1, or an address the OGN database lists as a glider.
 ADSB_SEEN = {}    # dev -> time (ms) of the last ADS-B position
 ADSB_META = {}    # dev -> (registration, ICAO type) from the ADS-B data
+ADSB_ALIAS = {}   # ICAO hex -> OGN dev of the glider it flies with (same aircraft: FLARM and transponder)
 
 
 ADSB_NEXT = {}    # region index -> earliest time (s) to ask again, after adsb.lol said "too many requests"
@@ -2129,15 +2212,30 @@ def adsb_poll(now_ms):
             t = int(now_ms - sp * 1000)
             live += 1
             ADSB_META[hx] = ((a.get("r") or "").strip(), (a.get("t") or "").strip())
-            ADSB_SEEN[hx] = max(ADSB_SEEN.get(hx, 0), t)
-            la5, lo5 = round(lat * 1e5), round(lon * 1e5)
+            la5, lo5, al = round(lat * 1e5), round(lon * 1e5), round(ft * 0.3048)
+            dv = ADSB_ALIAS.get(hx)
+            if not dv:
+                dv = flies_with(hx, t, la5, lo5, al)
+                if dv:      # the transponder of a glider that also sends FLARM: one track, under the OGN device
+                    ADSB_ALIAS[hx] = dv
+                    move_track(hx, dv)
+                    c = pool_get()
+                    try:
+                        c.execute("INSERT OR REPLACE INTO adsb_alias VALUES(?,?)", (hx, dv))
+                        c.commit()
+                    finally:
+                        pool_put(c)
+                    log(f"ADS-B {hx} flies with {(DDB.get(dv) or ('',))[0] or dv}: its positions now join that glider's track")
+                else:
+                    dv = hx
+            ADSB_SEEN[dv] = max(ADSB_SEEN.get(dv, 0), t)
             l = LAST.get(hx)
             if l and (t - l[0] < OPT["min_interval_s"] * 1000 or (l[1] == la5 and l[2] == lo5)):
                 continue
             LAST[hx] = (t, la5, lo5)
             with BUF_LOCK:
-                BUF.append((hx, t, la5, lo5, round(ft * 0.3048)))
-                ACT[hx] = 1
+                BUF.append((dv, t, la5, lo5, al))
+                ACT[dv] = 1
             n_new += 1
     return n_new, live
 
@@ -2296,6 +2394,11 @@ def main():
     db_init()
     ddb_reload()
     phones_load()
+    c = pool_get()
+    try:
+        ADSB_ALIAS.update(dict(c.execute("SELECT hx,dev FROM adsb_alias").fetchall()))
+    finally:
+        pool_put(c)
     if OPT.get("primary_url"):
         log(f"backup server for {OPT['primary_url']}")
     for fn in (flusher, ddb_loop, aprs_loop, adsb_loop, convek_loop, mapshare_loop, stats_loop, sensor_loop, fd_watchdog, sync_loop):
