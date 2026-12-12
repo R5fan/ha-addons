@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.22"
+VERSION = "0.9.23"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -143,6 +143,10 @@ def db_init():
         added INTEGER, last_t INTEGER, last_poll INTEGER, err TEXT);
     CREATE TABLE IF NOT EXISTS phones(id TEXT PRIMARY KEY, dev TEXT, label TEXT, first INTEGER, last_t INTEGER, n INTEGER);
     """)
+    # where each position came from (0 OGN, 1 ADS-B transponder, 2 Traccar/phone, 3 inReach/SPOT), for the glider card
+    if "src" not in [r[1] for r in c.execute("PRAGMA table_info(pts)")]:
+        c.execute("ALTER TABLE pts ADD COLUMN src INTEGER NOT NULL DEFAULT 0")
+        c.commit()
     # 0.5.0: visits gained local half-hour masks. Recompute days whose points are still stored,
     # keep older days as all-day only (m=0).
     if c.execute("SELECT 1 FROM stat_visits LIMIT 1").fetchone():
@@ -200,7 +204,7 @@ def flusher():
                 acs = dict(ACT)
                 ACT.clear()
             if rows:
-                c.executemany("INSERT OR IGNORE INTO pts VALUES(?,?,?,?,?)", rows)
+                c.executemany("INSERT OR IGNORE INTO pts(dev,t,lat,lon,alt,src) VALUES(?,?,?,?,?,?)", [r if len(r) == 6 else r + (0,) for r in rows])
                 STATE["stored"] += len(rows)
             if acs:
                 now = int(time.time() * 1000)
@@ -402,15 +406,15 @@ def qint(q, k, d=None):
 def track_query(c, devs, frm, to, since, step):
     out = {}
     for dev in devs:
-        rows = c.execute("SELECT t,lat,lon,alt FROM pts WHERE dev=? AND t>=? AND t<=? AND t>? ORDER BY t",
+        rows = c.execute("SELECT t,lat,lon,alt,src FROM pts WHERE dev=? AND t>=? AND t<=? AND t>? ORDER BY t",
                          (dev, frm, to, since)).fetchall()
         if not rows:
             continue
         pts, lt = [], -10 ** 15
-        for i, (t, la, lo, al) in enumerate(rows):
-            if step and t - lt < step * 1000 and i != len(rows) - 1:
+        for i, (t, la, lo, al, sc) in enumerate(rows):
+            if step and t - lt < step * 1000 and i != len(rows) - 1 and not sc:
                 continue
-            pts.append([t, la / 1e5, lo / 1e5, al])
+            pts.append([t, la / 1e5, lo / 1e5, al, sc] if sc else [t, la / 1e5, lo / 1e5, al])
             lt = t
         typ = c.execute("SELECT typ FROM ac WHERE dev=?", (dev,)).fetchone()
         d = DDB.get(dev)
@@ -433,7 +437,7 @@ def igc(dev, rec):
     lines = ["AXXXOGNTRK", f"HFDTE{time.strftime('%d%m%y', time.gmtime(rec['p'][0][0] / 1000))}",
              f"HFGIDGLIDERID:{rec.get('r', dev)}", f"HFCIDCOMPETITIONID:{rec.get('c', '')}",
              "HFFTYFRTYPE:OGN live tracking (not a flight recorder)", f"LOGNDEVICE{dev}"]
-    for t, la, lo, al in rec["p"]:
+    for t, la, lo, al, *_ in rec["p"]:
         tm = time.gmtime(t / 1000)
         a, o = abs(la), abs(lo)
         lam = round((a - int(a)) * 60000)
@@ -717,7 +721,7 @@ class H(BaseHTTPRequestHandler):
                 if new != old:
                     # move this tracker's points (only its own) to the glider's track, or back to a track of its own
                     if old in SHARE_META or not DDB.get(old):
-                        c.execute("INSERT OR IGNORE INTO pts SELECT ?,t,lat,lon,alt FROM pts WHERE dev=?", (new, old))
+                        c.execute("INSERT OR IGNORE INTO pts(dev,t,lat,lon,alt,src) SELECT ?,t,lat,lon,alt,src FROM pts WHERE dev=?", (new, old))
                         c.execute("DELETE FROM pts WHERE dev=?", (old,))
                     c.execute("INSERT INTO ac VALUES(?,1,?) ON CONFLICT(dev) DO UPDATE SET last=excluded.last", (new, int(time.time() * 1000)))
                     SHARE_META.pop(old, None); SHARE_JOIN.pop(old, None)
@@ -921,7 +925,7 @@ class H(BaseHTTPRequestHandler):
                     devs = sorted({x["dev"] for x in shares} | {x["dev"] for x in phones})
                     pts = []
                     for d in devs:
-                        pts += [[d] + list(r) for r in c.execute("SELECT t,lat,lon,alt FROM pts WHERE dev=? AND t>? ORDER BY t LIMIT 5000", (d, since))]
+                        pts += [[d] + list(r) for r in c.execute("SELECT t,lat,lon,alt,src FROM pts WHERE dev=? AND t>? ORDER BY t LIMIT 5000", (d, since))]
                     return self.send(200, {"now": now, "shares": shares, "phones": phones, "pts": pts, "version": VERSION})
                 if path == "/api/thermals":
                     try:
@@ -1503,7 +1507,7 @@ def sync_loop():
                     if i not in ids:
                         c.execute("DELETE FROM phones WHERE id=?", (i,))
                 pts = d.get("pts", [])
-                c.executemany("INSERT OR IGNORE INTO pts VALUES(?,?,?,?,?)", [tuple(p) for p in pts])
+                c.executemany("INSERT OR IGNORE INTO pts(dev,t,lat,lon,alt,src) VALUES(?,?,?,?,?,?)", [tuple(p) if len(p) == 6 else tuple(p) + (0,) for p in pts])
                 for dev in {p[0] for p in pts}:
                     c.execute("INSERT INTO ac VALUES(?,1,?) ON CONFLICT(dev) DO UPDATE SET last=MAX(ac.last,excluded.last)", (dev, max(p[1] for p in pts if p[0] == dev)))
                 c.commit()
@@ -1870,18 +1874,18 @@ def phone_ingest(q, body):
         if not in_regions(la, lo):
             why["outside the recorded areas"] = why.get("outside the recorded areas", 0) + 1
             continue
-        rows.append((dev, t, round(la * 1e5), round(lo * 1e5), round(al if al is not None else 0)))
+        rows.append((dev, t, round(la * 1e5), round(lo * 1e5), round(al if al is not None else 0), 2))
     # a phone joined to a glider only fills the gaps: where OGN heard the glider within a minute, OGN is right
     # (the phone may even be on the ground at the field while the glider flies)
     if rows and dev not in PHONE_META and (dev in LASTALT or dev in DDB):
         ts = sorted(r[1] for r in rows)
         c = pool_get()
         try:
-            ogn = [t for (t,) in c.execute("SELECT t FROM pts WHERE dev=? AND t BETWEEN ? AND ?", (dev, ts[0] - 60000, ts[-1] + 60000))]
+            ogn = [t for (t,) in c.execute("SELECT t FROM pts WHERE dev=? AND src=0 AND t BETWEEN ? AND ?", (dev, ts[0] - 60000, ts[-1] + 60000))]
         finally:
             pool_put(c)
         with BUF_LOCK:
-            ogn += [r[1] for r in BUF if r[0] == dev]
+            ogn += [r[1] for r in BUF if r[0] == dev and len(r) == 5]
         l = LAST.get(dev)
         if l:
             ogn.append(l[0])
@@ -1960,7 +1964,7 @@ def move_track(old, new):
         BUF[:] = [(new,) + r[1:] if r[0] == old else r for r in BUF]
     c = pool_get()
     try:
-        c.execute("INSERT OR IGNORE INTO pts SELECT ?,t,lat,lon,alt FROM pts WHERE dev=?", (new, old))
+        c.execute("INSERT OR IGNORE INTO pts(dev,t,lat,lon,alt,src) SELECT ?,t,lat,lon,alt,src FROM pts WHERE dev=?", (new, old))
         c.execute("DELETE FROM pts WHERE dev=?", (old,))
         c.commit()
     finally:
@@ -1973,7 +1977,7 @@ def phone_pair(ident, dev, rows):
     before moves there too. Returns the dev to use."""
     if dev not in PHONE_META:
         return dev
-    t, la, lo, al = max(rows, key=lambda r: r[1])[1:]
+    t, la, lo, al = max(rows, key=lambda r: r[1])[1:5]
     best = flies_with(dev, t, la, lo, al)
     if not best:
         return dev
@@ -2154,8 +2158,8 @@ def share_add(c, name, pw=""):
     c.execute("INSERT INTO shares(name,pw,dev,label,model,added,last_t,last_poll,err) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET pw=excluded.pw",
               (name, pw, dev, label or name, model or ("SPOT" if name.startswith("spot:") else "inReach"), now, 0, now, None))
     if pts:
-        c.executemany("INSERT OR IGNORE INTO pts VALUES(?,?,?,?,?)",
-                      [(dev, t, round(la * 1e5), round(lo * 1e5), round(al)) for t, la, lo, al in pts])
+        c.executemany("INSERT OR IGNORE INTO pts(dev,t,lat,lon,alt,src) VALUES(?,?,?,?,?,?)",
+                      [(dev, t, round(la * 1e5), round(lo * 1e5), round(al), 3) for t, la, lo, al in pts])
         c.execute("INSERT INTO ac VALUES(?,1,?) ON CONFLICT(dev) DO UPDATE SET last=excluded.last", (dev, now))
         c.execute("UPDATE shares SET last_t=MAX(COALESCE(last_t,0),?),last_poll=? WHERE name=?", (max(p[0] for p in pts), now, name))
     c.commit()
@@ -2186,9 +2190,9 @@ def mapshare_loop():
                 try:
                     pts, label, model = share_fetch(name, pw, max(last_t or 0, now - 86400000) - 60000)
                     pts = pts or []
-                    new = [(dev, t, round(la * 1e5), round(lo * 1e5), round(al)) for t, la, lo, al in pts if t > (last_t or 0)]
+                    new = [(dev, t, round(la * 1e5), round(lo * 1e5), round(al), 3) for t, la, lo, al in pts if t > (last_t or 0)]
                     if new:
-                        c.executemany("INSERT OR IGNORE INTO pts VALUES(?,?,?,?,?)", new)
+                        c.executemany("INSERT OR IGNORE INTO pts(dev,t,lat,lon,alt,src) VALUES(?,?,?,?,?,?)", new)
                         c.execute("INSERT INTO ac VALUES(?,1,?) ON CONFLICT(dev) DO UPDATE SET last=excluded.last", (dev, now))
                     lt = max([last_t or 0] + [p[1] for p in new])
                     c.execute("UPDATE shares SET last_t=?,last_poll=?,err=NULL,label=COALESCE(?,label),model=COALESCE(?,model) WHERE name=?",
@@ -2293,7 +2297,7 @@ def adsb_poll(now_ms):
                 continue
             LAST[hx] = (t, la5, lo5)
             with BUF_LOCK:
-                BUF.append((dv, t, la5, lo5, al))
+                BUF.append((dv, t, la5, lo5, al, 1))
                 ACT[dv] = 1
             n_new += 1
     return n_new, live

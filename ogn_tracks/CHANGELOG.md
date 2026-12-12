@@ -1,3 +1,7 @@
+## 0.9.23
+
+- Every stored position now says where it came from: OGN, the glider's ADS-B transponder, Traccar (the pilot's phone) or inReach/SPOT. The glider card on glidar.org colours the stretches that did not come from OGN. Positions stored before this update count as OGN.
+
 ## 0.9.22
 
 - Clouds stay fresh when EUMETSAT's true colour picture runs late (it sometimes stalls for an hour or more while the single channels keep coming): the server then makes the colour itself, from the fresh visible channel with the ground colour of the last true colour picture. Those pictures are made again once EUMETSAT's colour arrives.
