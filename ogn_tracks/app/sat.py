@@ -10,7 +10,7 @@ with the 500 m channel (pan-sharpening) and makes two finished pictures:
 Glidar asks for the part it shows (/api/sat?mode=&bbox=&w=&h=[&t=]) and gets it cut and scaled.
 Areas are only kept up to date while someone looked at them in the last 90 minutes.
 """
-import io, math, os, re, threading, time, urllib.request
+import io, math, os, re, shutil, threading, time, urllib.request
 from datetime import datetime, timezone
 
 import numpy as np
@@ -443,6 +443,7 @@ def disk_save(area, t, e):
         e["clouds"].save(f + ".c.tmp", "WEBP", quality=82, alpha_quality=85, method=2)
         os.replace(f + ".p.tmp", f + ".p.jpg")
         os.replace(f + ".c.tmp", f + ".c.webp")
+        shutil.rmtree(f + ".t", ignore_errors=True)          # tiles cut from an earlier version of this picture
         if e.get("night"):
             open(f + ".n", "w").close()
         if e.get("fake"):
@@ -470,6 +471,37 @@ def disk_load(area, t):
         return None
 
 
+def tile_file(area, t, name):
+    """where a cut tile of an archived picture is kept (a folder next to the picture), or None"""
+    f = _fn(area, t)
+    return f and os.path.join(f + ".t", name + ".webp")
+
+
+def tile_disk_get(area, t, name):
+    """a tile cut before from this archived picture: replays then need neither the picture nor any cutting"""
+    fn = tile_file(area, t, name)
+    if not fn or not on_disk(area, t):
+        return None
+    try:
+        with open(fn, "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def tile_disk_put(area, t, name, b):
+    fn = tile_file(area, t, name)
+    if not fn or not on_disk(area, t):
+        return
+    try:
+        os.makedirs(os.path.dirname(fn), exist_ok=True)
+        with open(fn + ".tmp", "wb") as fh:
+            fh.write(b)
+        os.replace(fn + ".tmp", fn)
+    except OSError:
+        pass
+
+
 def on_disk(area, t):
     f = _fn(area, t)
     return bool(f) and os.path.exists(f + ".c.webp") and not (os.path.exists(f + ".f") and not no_colour(t))
@@ -482,7 +514,8 @@ def disk_tidy():
             try:
                 tt = datetime.strptime(n[:12], "%Y%m%d%H%M").replace(tzinfo=timezone.utc).timestamp()
                 if tt < cut:
-                    os.remove(os.path.join(d, n))
+                    pth = os.path.join(d, n)
+                    shutil.rmtree(pth) if os.path.isdir(pth) else os.remove(pth)
             except Exception:
                 pass
 
@@ -609,6 +642,17 @@ def tile_merc(area, e, t, mode, z, x, y):
             part = crop_img(area, e, mode, s_, w_, n_, e_, X1 - X0, Y1 - Y0, exact=True)
             if part is not None:
                 big.paste(part.convert("RGBA"), (X0, Y0))
+    if z >= 7:
+        # within a tile this small, Mercator and degrees differ by under a pixel: no need to move the rows (it is half the work)
+        out = big.crop((M, M, M + S, M + S))
+        buf = io.BytesIO()
+        out.save(buf, "WEBP", quality=72 if mode == "clouds" else 80, alpha_quality=100, method=2)
+        b = buf.getvalue()
+        with TLOCK:
+            TCACHE[key] = b
+            while len(TCACHE) > 800:
+                TCACHE.pop(next(iter(TCACHE)))
+        return b
     a = np.asarray(big, dtype=np.float32)
     # output row r (Mercator) shows latitude lat(r - M + .5): find that row in the picture cut in degrees
     rows = np.array([(la_n - lat(r - M + .5)) / (la_n - la_s) * H - .5 for r in range(M, M + S)])

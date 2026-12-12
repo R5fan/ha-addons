@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.43"
+VERSION = "0.9.44"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -727,13 +727,21 @@ class H(BaseHTTPRequestHandler):
                 if not t:
                     return self.send(503, {"ok": False, "reason": "no satellite time"})
                 SAT.SEEN[a[0]] = time.time()
+                mode = "clouds" if g("mode") == "clouds" else "photo"
+                tname = f"{mode}_{'m' if merc else 'd'}_{z}_{x}_{y}"
                 t0 = time.time()
+                if asked:
+                    body = SAT.tile_disk_get(a, t, tname)
+                    if body:
+                        return self.send(200, body, "image/webp", extra={"X-Sat-Time": t, "Server-Timing": f'disk;desc="tile kept";dur={(time.time() - t0) * 1000:.0f}'},
+                                         cache="public, max-age=86400, immutable")
                 had = (a[0], t) in SAT.CACHE
                 e = SAT.get(a, t)
                 t1 = time.time()
-                mode = "clouds" if g("mode") == "clouds" else "photo"
                 hit = (a[0], t, mode, z, x, y) in SAT.TCACHE
                 body = SAT.tile_merc(a, e, t, mode, z, x, y) if merc else SAT.tile(a, e, t, mode, z, x, y)
+                if asked:
+                    SAT.tile_disk_put(a, t, tname, body)
                 t2 = time.time()
                 # Server-Timing: how long the picture took (made now, read from disk or ready in memory) and the tile
                 st = f'pic;desc="{"memory" if had else "made or read"}";dur={(t1 - t0) * 1000:.0f}, tile;desc="{"cached" if hit else "cut"}";dur={(t2 - t1) * 1000:.0f}'
