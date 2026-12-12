@@ -1,3 +1,7 @@
+## 0.9.50
+
+- ADS-B: aircraft that OGN's device database lists as something other than a glider (plane, ultralight, helicopter, drone) are no longer picked up, even when their transponder sends the glider category. An ultralight tow plane in New Zealand showed up as a glider.
+
 ## 0.9.49
 
 - Himawari (New Zealand clouds): the list of NASA GIBS pictures is fetched past any cache, and the newest time is also read from the end of the listed range, so the server no longer sits on a picture half an hour older than GIBS has.

@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.49"
+VERSION = "0.9.50"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -195,6 +195,7 @@ LASTALT = {}      # dev -> altitude (m) of that last OGN position
 NOTRACK = set()   # devices that opted out in the DDB
 DDB = {}          # dev -> (reg, cn, model, identified)
 GLIDERS = set()   # devices the DDB lists as glider / motor glider (aircraft_type 1)
+NONGL = set()     # devices the DDB lists as something else (plane, ultralight, helicopter, drone, other)
 
 
 def flusher():
@@ -262,19 +263,22 @@ def ddb_loop():
 
 def ddb_reload():
     c = pool_get()
-    nt, dd, gl = set(), {}, set()
+    nt, dd, gl, ng = set(), {}, set(), set()
     try:
         for dev, reg, cn, model, tr, ide, at in c.execute("SELECT dev,reg,cn,model,tracked,identified,atype FROM ddb").fetchall():
             if not tr:
                 nt.add(dev)
             if at == 1:
                 gl.add(dev)
+            elif at and at > 1:
+                ng.add(dev)
             dd[dev] = (reg, cn, model, ide)
     finally:
         pool_put(c)
     NOTRACK.clear(); NOTRACK.update(nt)
     DDB.clear(); DDB.update(dd)
     GLIDERS.clear(); GLIDERS.update(gl)
+    NONGL.clear(); NONGL.update(ng)
     STATE["ddb_devices"] = len(dd)
 
 # ---------------- APRS ----------------
@@ -1100,7 +1104,7 @@ class H(BaseHTTPRequestHandler):
                             out[dev] = {"y": 1, "r": d[0] if ok else (reg or label), "c": d[1] if ok else "", "m": model, "src": "inreach",
                                         "p": [[t, la / 1e5, lo / 1e5, al] for t, la, lo, al in reversed(rows)]}
                     for dev, ts in list(ADSB_SEEN.items()):
-                        if ts < now - age or dev in out:
+                        if ts < now - age or dev in out or dev in NONGL:
                             continue
                         rows = c.execute("SELECT t,lat,lon,alt FROM pts WHERE dev=? AND t>? ORDER BY t DESC LIMIT 3", (dev, now - age)).fetchall()
                         if rows:
@@ -2496,7 +2500,9 @@ def adsb_poll(now_ms):
             hx = str(a.get("hex") or "").upper()
             if not re.fullmatch(r"[0-9A-F]{6}", hx) or a.get("lat") is None or a.get("lon") is None:
                 continue
-            if not (a.get("category") == "B1" or hx in GLIDERS) or hx in NOTRACK:
+            # a transponder set to the glider category, or a known glider; never one the DDB lists as something else
+            # (an ultralight tow plane sent glider category and showed up as a glider)
+            if not (a.get("category") == "B1" or hx in GLIDERS) or hx in NOTRACK or hx in NONGL:
                 continue
             if a.get("alt_baro") == "ground":
                 continue
