@@ -1,3 +1,7 @@
+## 0.9.24
+
+- Traccar: when the phone loses GPS, Traccar Client keeps sending its last fix with a new time. Those repeats, and any phone position the glider could not have reached from its previous point (over 400 km/h), are now left out. Such positions already stored in the last 3 days are removed once at start.
+
 ## 0.9.23
 
 - Every stored position now says where it came from: OGN, the glider's ADS-B transponder, Traccar (the pilot's phone) or inReach/SPOT. The glider card on glidar.org colours the stretches that did not come from OGN. Positions stored before this update count as OGN.

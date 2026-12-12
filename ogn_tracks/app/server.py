@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.23"
+VERSION = "0.9.24"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -1902,6 +1902,7 @@ def phone_ingest(q, body):
             else:
                 keep.append(r)
         rows = keep
+    rows = phone_sane(ident, dev, rows, why)
     phone_note(ident, dev, len(pts), len(rows), why)
     if rows:
         dev = phone_pair(ident, dev, rows)
@@ -1920,6 +1921,79 @@ def phone_ingest(q, body):
         finally:
             pool_put(c)
     return len(rows), dev
+
+
+PHONE_PREV = {}   # phone id -> (lat, lon, alt) of the last position it sent
+MAX_KMH = 400
+
+
+def _jump(a, b):
+    """km/h needed to get from point a to point b, both (t, lat, lon) with lat/lon in 1e-5 degrees; None if far apart in time"""
+    dt = (b[0] - a[0]) / 3.6e6
+    if dt <= 0 or dt > .5:
+        return None
+    d = math.hypot((b[1] - a[1]) * 1.112e-3, (b[2] - a[2]) * 1.112e-3 * math.cos(math.radians(a[1] / 1e5)))
+    return d / dt
+
+
+def phone_sane(ident, dev, rows, why):
+    """Traccar Client keeps sending its last fix with a new time when the phone loses GPS: the same position over and
+    over, often far behind the glider. Leave out exact repeats of what the phone sent before, and positions the glider
+    could not have reached from its previous point"""
+    if not rows:
+        return rows
+    rows = sorted(rows, key=lambda r: r[1])
+    c = pool_get()
+    try:
+        prev = c.execute("SELECT t,lat,lon FROM pts WHERE dev=? AND t<? ORDER BY t DESC LIMIT 1", (dev, rows[0][1])).fetchone()
+        if ident not in PHONE_PREV:
+            lp = c.execute("SELECT lat,lon,alt FROM pts WHERE dev=? AND src=2 ORDER BY t DESC LIMIT 1", (dev,)).fetchone()
+            PHONE_PREV[ident] = tuple(lp) if lp else None
+    finally:
+        pool_put(c)
+    with BUF_LOCK:
+        b = [r[1:4] for r in BUF if r[0] == dev and r[1] < rows[0][1]]
+    if b:
+        bm = max(b)
+        if not prev or bm[0] > prev[0]:
+            prev = bm
+    keep, last = [], PHONE_PREV.get(ident)
+    for r in rows:
+        pos = r[2:5]
+        if pos == last:
+            why["same position again (no new GPS fix)"] = why.get("same position again (no new GPS fix)", 0) + 1
+            continue
+        last = pos
+        v = _jump(prev, r[1:4]) if prev else None
+        if v is not None and v > MAX_KMH:
+            why["too far from the glider's previous position"] = why.get("too far from the glider's previous position", 0) + 1
+            continue
+        keep.append(r)
+        prev = r[1:4]
+    PHONE_PREV[ident] = last
+    return keep
+
+
+def phone_clean(dev, since):
+    """Remove phone positions already stored that phone_sane would have left out"""
+    c = pool_get()
+    try:
+        P = c.execute("SELECT t,lat,lon,alt,src FROM pts WHERE dev=? AND t>=? ORDER BY t", (dev, since)).fetchall()
+        bad, prev, lastp = [], None, None
+        for p in P:
+            if p[4] == 2:
+                if p[1:4] == lastp or (prev and (_jump(prev, p[:3]) or 0) > MAX_KMH):
+                    bad.append(p[0])
+                    lastp = p[1:4]
+                    continue
+                lastp = p[1:4]
+            prev = p[:3]
+        if bad:
+            c.executemany("DELETE FROM pts WHERE dev=? AND t=?", [(dev, t) for t in bad])
+            c.commit()
+        return len(bad)
+    finally:
+        pool_put(c)
 
 
 PAIR = {}         # extra source dev -> [OGN dev it flies with, matching reports, first match time, last match time]
@@ -2013,6 +2087,7 @@ def phone_note(ident, dev, got, kept, why):
 
 
 DESPIKED = set()
+CLEANED = set()   # devs whose stored phone positions were checked once (phone_clean)
 
 
 def despike(dev, since):
@@ -2052,6 +2127,11 @@ def phones_load():
                 n = despike(dev, int(time.time() * 1000) - 3 * 86400000)
                 if n:
                     log(f"phone track of {DDB[dev][0] or dev}: removed {n} stray position(s) mixed into the glider's track")
+            if dev not in CLEANED:
+                CLEANED.add(dev)
+                n = phone_clean(dev, int(time.time() * 1000) - 3 * 86400000)
+                if n:
+                    log(f"phone track of {DDB[dev][0] if DDB.get(dev) else dev}: removed {n} repeated or impossible phone position(s)")
             PHONE_LAST[dev] = lt or 0
     finally:
         pool_put(c)
