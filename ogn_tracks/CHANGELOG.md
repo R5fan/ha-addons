@@ -1,3 +1,7 @@
+## 0.9.29
+
+- Trackers page: a phone's last contact also says how old the position it sent was, marked "catching up" when it is more than 2 minutes behind (Traccar Client sending its offline buffer). The two new reasons for left-out phone positions are translated.
+
 ## 0.9.28
 
 - Darker cloud shadows: 60 % around midday, 48 % with a low sun (were 45 % and 36 %).
