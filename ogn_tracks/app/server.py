@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.45"
+VERSION = "0.9.46"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -731,7 +731,7 @@ class H(BaseHTTPRequestHandler):
                 if not a:
                     return self.send(404, {"ok": False, "reason": "outside the satellite areas"})
                 asked = g("t")
-                t = SAT.norm_time(asked) if asked else SAT.latest()
+                t = SAT.norm_time(asked) if asked else SAT.latest(a)
                 if not t:
                     return self.send(503, {"ok": False, "reason": "no satellite time"})
                 SAT.SEEN[a[0]] = time.time()
@@ -760,7 +760,7 @@ class H(BaseHTTPRequestHandler):
                 if not a:
                     return self.send(404, {"ok": False, "reason": "outside the satellite areas"})
                 SAT.SEEN[a[0]] = time.time()
-                newest = SAT.latest()
+                newest = SAT.latest(a)
                 t = SAT.ready_or_kick(a, newest) if newest else newest     # a picture still being made: the one before it
                 ready = bool(t) and (a[0], t) in SAT.CACHE
                 d = SAT.DIRS.get(a[0])
@@ -776,7 +776,7 @@ class H(BaseHTTPRequestHandler):
             if not a:
                 return self.send(404, {"ok": False, "reason": "outside the satellite areas"})
             asked = g("t")
-            t = SAT.norm_time(asked) if asked else SAT.latest()
+            t = SAT.norm_time(asked) if asked else SAT.latest(a)
             if not t:
                 return self.send(503, {"ok": False, "reason": "no satellite time"})
             if not asked:

@@ -1,3 +1,8 @@
+## 0.9.46
+
+- Clouds for areas Meteosat cannot see (East Asia, Australia, New Zealand): from Himawari-9 (Japan Meteorological Agency) through NASA GIBS, every 10 minutes, about 40 minutes behind. Add the area to sat_regions as usual (e.g. -44.48,169.97,450 for Omarama); areas east of 75° E or west of 150° W use Himawari by themselves. By day from the red visible channel (grey, no colour: clouds from brightness, so snow on the mountains can look like cloud), at night from the infrared. No lightning there.
+- The position correction (parallax) works from the satellite actually used (Himawari stands above 140.7° E).
+
 ## 0.9.45
 
 - A backup server now records the same regions as the main server: it takes them with the trackers at every sync (every 2 minutes) and reconnects to OGN with the new filter when they change. Its own regions setting is only used until the first sync.
