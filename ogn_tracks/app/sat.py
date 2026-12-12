@@ -494,6 +494,71 @@ def smooth_up(p, f):
     return Image.fromarray(np.clip(up, 0, 255).astype(np.uint8), "RGBA")
 
 
+def area_box(la_s, lo_w, la_n, lo_e):
+    """the area overlapping this box the most"""
+    best = None
+    for a in AREAS:
+        ov = max(0, min(la_n, a[3]) - max(la_s, a[1])) * max(0, min(lo_e, a[4]) - max(lo_w, a[2]))
+        if ov > 0 and (best is None or ov > best[0]):
+            best = (ov, a)
+    return best[1] if best else None
+
+
+TILE_PX = 512
+TCACHE = {}          # (area, t, mode, z, x, y) -> bytes
+TLOCK = threading.Lock()
+
+
+def tile(area, e, t, mode, z, x, y):
+    """A square tile of a fixed grid in degrees (16° / 2^z a side, counted from 180° W and 90° N), TILE_PX pixels:
+    tiles can be fetched side by side and in parallel, and cached by the browser and Cloudflare for good"""
+    key = (area[0], t, mode, z, x, y)
+    with TLOCK:
+        b = TCACHE.get(key)
+    if b:
+        return b
+    D = 16.0 / (1 << z)
+    lo_w, la_n = x * D - 180, 90 - y * D
+    lo_e, la_s = lo_w + D, la_n - D
+    i, A0, O0, A1, O1, W, H = area
+    s_, n_, w_, e_ = max(la_s, A0), min(la_n, A1), max(lo_w, O0), min(lo_e, O1)
+    out = Image.new("RGBA", (TILE_PX, TILE_PX), (0, 0, 0, 0))
+    if n_ > s_ and e_ > w_:
+        px = lambda lo: (lo - lo_w) / D * TILE_PX
+        py = lambda la: (la_n - la) / D * TILE_PX
+        X0, X1, Y0, Y1 = round(px(w_)), round(px(e_)), round(py(n_)), round(py(s_))
+        if X1 > X0 and Y1 > Y0:
+            part = crop_img(area, e, mode, s_, w_, n_, e_, X1 - X0, Y1 - Y0, exact=True)
+            if part is not None:
+                out.paste(part.convert("RGBA"), (X0, Y0))
+    buf = io.BytesIO()
+    out.save(buf, "WEBP", quality=72 if mode == "clouds" else 80, alpha_quality=100, method=3)
+    b = buf.getvalue()
+    with TLOCK:
+        TCACHE[key] = b
+        while len(TCACHE) > 800:
+            TCACHE.pop(next(iter(TCACHE)))
+    return b
+
+
+def crop_img(area, e, mode, la_s, lo_w, la_n, lo_e, w, h, exact=False):
+    """the asked part as a picture of w x h pixels (exact) or at most the source's pixels (smoothly enlarged clouds)"""
+    i, A0, O0, A1, O1, W, H = area
+    x0 = (lo_w - O0) / (O1 - O0) * W
+    x1 = (lo_e - O0) / (O1 - O0) * W
+    y0 = (A1 - la_n) / (A1 - A0) * H
+    y1 = (A1 - la_s) / (A1 - A0) * H
+    sw, sh = max(1, int(round(x1 - x0))), max(1, int(round(y1 - y0)))
+    im = e["clouds" if mode == "clouds" else "photo"]
+    f = min(4.0, w / sw)
+    if mode == "clouds":
+        if f >= 1.3:
+            p = smooth_up(im.convert("RGBa").resize((sw, sh), Image.BILINEAR, box=(x0, y0, x1, y1)), f)
+            return p.resize((w, h), Image.BILINEAR) if exact else p
+        return im.convert("RGBa").resize((w, h), Image.BILINEAR, box=(x0, y0, x1, y1)).convert("RGBA")
+    return im.resize((w, h), Image.BICUBIC if f >= 1.3 else Image.BILINEAR, box=(x0, y0, x1, y1))
+
+
 def crop(area, e, mode, la_s, lo_w, la_n, lo_e, w, h):
     """the asked part, cut to the area; returns (bytes, ctype, (la_s, lo_w, la_n, lo_e))"""
     i, A0, O0, A1, O1, W, H = area

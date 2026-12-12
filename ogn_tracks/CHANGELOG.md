@@ -1,3 +1,7 @@
+## 0.9.33
+
+- Cloud and satellite pictures also as tiles (/api/sat/tile): a fixed grid of 512-pixel squares, so the map can fetch them side by side and in parallel, and browsers and Cloudflare can keep them. Zoomed in, tiles get the same smooth enlargement as before.
+
 ## 0.9.32
 
 - Zoomed-in clouds even crisper (less smoothing, harder cloud edges), without a light rim around them.

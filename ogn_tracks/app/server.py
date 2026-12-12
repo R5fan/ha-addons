@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.32"
+VERSION = "0.9.33"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -689,6 +689,24 @@ class H(BaseHTTPRequestHandler):
             return self.send(404, {"ok": False, "reason": "satellite images not enabled" if SAT else "numpy/Pillow missing: " + _SAT_ERR})
         g = lambda k, d=None: (q.get(k) or [d])[0]
         try:
+            if path == "/api/sat/tile":
+                z, x, y = int(g("z")), int(g("x")), int(g("y"))
+                if not (0 <= z <= 9):
+                    return self.send(400, {"ok": False, "reason": "zoom 0-9"})
+                D = 16.0 / (1 << z)
+                a = SAT.area_box(90 - (y + 1) * D, x * D - 180, 90 - y * D, (x + 1) * D - 180)
+                if not a:
+                    return self.send(404, {"ok": False, "reason": "outside the satellite areas"})
+                asked = g("t")
+                t = SAT.norm_time(asked) if asked else SAT.latest()
+                if not t:
+                    return self.send(503, {"ok": False, "reason": "no satellite time"})
+                SAT.SEEN[a[0]] = time.time()
+                e = SAT.get(a, t)
+                mode = "clouds" if g("mode") == "clouds" else "photo"
+                body = SAT.tile(a, e, t, mode, z, x, y)
+                return self.send(200, body, "image/webp", extra={"X-Sat-Time": t, "X-Sat-Night": "1" if e.get("night") else "0"},
+                                 cache="public, max-age=86400, immutable" if asked else "public, max-age=300")
             if path == "/api/sat/info":
                 a = SAT.area_for(float(g("la")), float(g("lo")))
                 if not a:
@@ -845,7 +863,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, STATUS_HTML, "text/html; charset=utf-8")
             if path == "/admin":
                 return self.send(200, ADMIN_HTML, "text/html; charset=utf-8")
-            if path in ("/api/sat", "/api/sat/info"):
+            if path in ("/api/sat", "/api/sat/info", "/api/sat/tile"):
                 return self.sat(path, q)
             if path == "/phone":
                 return self.send(200, PHONE_HTML.replace("KEY?", "true?" if OPT.get("phone_key") else "false?"), "text/html; charset=utf-8")
