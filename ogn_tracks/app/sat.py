@@ -518,6 +518,8 @@ def disk_save(area, t, e):
         shutil.rmtree(f + ".t", ignore_errors=True)          # tiles cut from an earlier version of this picture
         if e.get("night"):
             open(f + ".n", "w").close()
+        if area[0] in HIM:
+            open(f + ".h", "w").close()      # made from Himawari (older versions saved empty Meteosat pictures here)
         if e.get("fake"):
             open(f + ".f", "w").close()
         elif os.path.exists(f + ".f"):
@@ -530,6 +532,8 @@ def disk_load(area, t):
     f = _fn(area, t)
     if not f or not (os.path.exists(f + ".p.jpg") and os.path.exists(f + ".c.webp")):
         return None
+    if area[0] in HIM and not os.path.exists(f + ".h"):
+        return None                            # an empty picture from before Himawari support: make it again
     if os.path.exists(f + ".f") and not no_colour(t):
         return None                            # made without EUMETSAT's colour, which is there now
     try:
@@ -576,7 +580,8 @@ def tile_disk_put(area, t, name, b):
 
 def on_disk(area, t):
     f = _fn(area, t)
-    return bool(f) and os.path.exists(f + ".c.webp") and not (os.path.exists(f + ".f") and not no_colour(t))
+    return (bool(f) and os.path.exists(f + ".c.webp") and not (os.path.exists(f + ".f") and not no_colour(t))
+            and (area[0] not in HIM or os.path.exists(f + ".h")))
 
 
 def disk_tidy():

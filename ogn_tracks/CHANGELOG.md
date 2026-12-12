@@ -1,3 +1,7 @@
+## 0.9.47
+
+- Himawari areas: pictures saved by older versions (which tried Meteosat there and got nothing) are made again from Himawari, and their cut tiles thrown away.
+
 ## 0.9.46
 
 - Clouds for areas Meteosat cannot see (East Asia, Australia, New Zealand): from Himawari-9 (Japan Meteorological Agency) through NASA GIBS, every 10 minutes, about 40 minutes behind. Add the area to sat_regions as usual (e.g. -44.48,169.97,450 for Omarama); areas east of 75° E or west of 150° W use Himawari by themselves. By day from the red visible channel (grey, no colour: clouds from brightness, so snow on the mountains can look like cloud), at night from the infrared. No lightning there.
