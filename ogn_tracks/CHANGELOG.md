@@ -1,3 +1,7 @@
+## 0.9.31
+
+- Zoomed-in clouds crisper: less smoothing and much sharper cloud edges, so cumulus get clear round outlines instead of a soft blur.
+
 ## 0.9.30
 
 - Clouds no longer look blocky when zoomed in: the part you look at is enlarged smoothly (up to 4×) and the cloud edges are made crisp again, giving round soft outlines instead of 1 km steps. Shadows keep soft edges.

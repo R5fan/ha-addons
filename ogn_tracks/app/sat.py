@@ -483,13 +483,13 @@ def wanted(area, latest_t):
 def smooth_up(p, f):
     """Zoomed in, the satellite's pixels (about 1 km) show as blocks. Enlarge smoothly, then make the cloud edges a
     little crisper again, so clouds get round soft outlines instead of steps. Shadows (dark) keep their soft edges."""
-    p = p.filter(ImageFilter.GaussianBlur(1.2))
+    p = p.filter(ImageFilter.GaussianBlur(.8))
     up = np.asarray(p.resize((max(1, round(p.size[0] * f)), max(1, round(p.size[1] * f))), Image.BICUBIC).convert("RGBA"),
                     dtype=np.float32).copy()
     al = up[..., 3] / 255
-    w = np.clip((up[..., :3].mean(2) / 255 - .62) / .2, 0, 1)        # only the bright, cloud part
-    k = 1.5 + .25 * f
-    up[..., 3] = np.clip(al + w * (np.clip((al - .45) * k + .45, 0, 1) - al), 0, 1) * 255
+    w = np.clip((up[..., :3].mean(2) / 255 - .55) / .2, 0, 1)        # 1: bright cloud, 0: dark shadow
+    k = (1 + .75 * f) * w + (1 + .15 * f) * (1 - w)                  # crisp cloud edges, shadows a little firmer
+    up[..., 3] = np.clip((al - .45) * k + .45, 0, 1) * 255
     return Image.fromarray(np.clip(up, 0, 255).astype(np.uint8), "RGBA")
 
 
