@@ -1,3 +1,7 @@
+## 0.9.22
+
+- Clouds stay fresh when EUMETSAT's true colour picture runs late (it sometimes stalls for an hour or more while the single channels keep coming): the server then makes the colour itself, from the fresh visible channel with the ground colour of the last true colour picture. Those pictures are made again once EUMETSAT's colour arrives.
+
 ## 0.9.21
 
 - A phone joined to a glider now only fills the gaps in OGN: positions from moments when OGN heard the glider are left out (the phone can be on the ground at the field while the glider flies). Stray phone positions already mixed into a glider's track (spikes back to the field) are removed once at start.

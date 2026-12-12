@@ -18,6 +18,8 @@ from PIL import Image, ImageFilter
 
 WMS = "https://view.eumetsat.int/geoserver/mtg_fd/{l}/ows?service=WMS&version=1.3.0&request=GetMap&layers={l}&styles=&crs=EPSG:4326&bbox={b}&width={w}&height={h}&format=image/jpeg&time={t}"
 CAPS = "https://view.eumetsat.int/geoserver/mtg_fd/rgb_truecolour/ows?service=WMS&version=1.3.0&request=GetCapabilities"
+CAPS_V = "https://view.eumetsat.int/geoserver/mtg_fd/vis06_hrfi/ows?service=WMS&version=1.3.0&request=GetCapabilities"
+LAG_S = 15 * 60      # when the colour product is this far behind the visible channel, make the colour ourselves
 KM_PX = 0.5          # the 500 m channel's pixel size
 MAX_PX = 2600        # largest side fetched from EUMETSAT
 KEEP = 60            # processed images kept in memory (up to about 50 MB each): the last 4 hours of each area plus replay times
@@ -29,7 +31,7 @@ CACHE = {}           # (area, time) -> {"photo": Image, "clouds": Image, "used":
 LOCKS = {}
 LOCK = threading.Lock()
 SEEN = {}            # area -> last request ts
-STATE = {"latest": None, "checked": 0, "error": None, "built": 0, "build_s": None}
+STATE = {"latest": None, "rgb": None, "vis": None, "checked": 0, "error": None, "built": 0, "build_s": None}
 log = print
 
 
@@ -75,20 +77,74 @@ def _get(url, tries=3, timeout=120):
     raise RuntimeError(f"EUMETSAT: {err}")
 
 
+def _caps_time(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "glidar-ogn-tracks"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        m = re.search(rb'<Dimension name="time" default="([^"]+)"', r.read())
+    return (norm_time(m.group(1).decode()) or m.group(1).decode()) if m else None
+
+
+def _ts(t):
+    return datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp()
+
+
 def latest():
-    """time of the newest image (EUMETSAT's default), checked at most every 2 minutes"""
+    """time of the newest image, checked at most every 2 minutes. Normally EUMETSAT's true colour; when that product
+    falls behind (it sometimes stalls for an hour or more while the single channels keep coming), the newest time of
+    the visible channel, for which build() makes the colour itself"""
     if time.time() - STATE["checked"] > 120:
         STATE["checked"] = time.time()
         try:
-            req = urllib.request.Request(CAPS, headers={"User-Agent": "glidar-ogn-tracks"})
-            with urllib.request.urlopen(req, timeout=60) as r:
-                m = re.search(rb'<Dimension name="time" default="([^"]+)"', r.read())
-            if m:
-                STATE["latest"] = norm_time(m.group(1).decode()) or m.group(1).decode()
+            rgb = _caps_time(CAPS)
+            try:
+                vis = _caps_time(CAPS_V)
+            except Exception:
+                vis = None
+            if rgb:
+                STATE["rgb"], STATE["vis"] = rgb, vis
+                STATE["latest"] = vis if vis and _ts(vis) - _ts(rgb) >= LAG_S else rgb
                 STATE["error"] = None
         except Exception as e:
             STATE["error"] = str(e)
     return STATE["latest"]
+
+
+def no_colour(t):
+    """True when EUMETSAT has no true colour picture for time t yet"""
+    return bool(STATE["rgb"]) and _ts(t) > _ts(STATE["rgb"])
+
+
+def _fblur(a, r):
+    """quick blur of a float array: average over r-pixel blocks, then smooth back up"""
+    H, W = a.shape
+    s = max(1, int(r))
+    im = Image.fromarray(a.astype(np.float32), "F")
+    return np.asarray(im.resize((max(1, W // s), max(1, H // s)), Image.BOX).resize((W, H), Image.BILINEAR), dtype=np.float32)
+
+
+def fake_rgb(tc, vis):
+    """a colour picture for a time with no true colour yet: brightness from the fresh visible channel, the ground's
+    colour from the last true colour picture. Its clouds and any new clouds come out white."""
+    T = np.asarray(tc, dtype=np.float32)
+    V = np.asarray(vis, dtype=np.float32)
+    lum = T.mean(2) + 1
+    mx, mn = T.max(2), T.min(2)
+    S = (mx - mn) / np.maximum(mx, 1)
+    del mx, mn
+    w = 1 - np.clip((lum / 255 - .45) / .2, 0, 1) * np.clip(1 - (S - .1) / .2, 0, 1)   # 0 where the old picture had cloud
+    del S
+    bw = _fblur(w, 6)
+    ch = np.stack([_fblur(T[..., k] / lum * w, 6) for k in range(3)], 2) / np.maximum(bw, 1e-3)[..., None]
+    ch = np.where(bw[..., None] > .05, 1 + (ch - 1) * .85, 1)
+    g = (w > .9) & (V > 5)
+    k = float(np.median(lum[g]) / max(1.0, float(np.median(V[g])))) if g.any() else 1.0
+    Vs = V * k
+    ground = _fblur(lum * w, 6) / np.maximum(bw, 1e-3)
+    del T, lum, w
+    n = np.maximum(np.clip((Vs / np.maximum(ground, 1) - 1.2) / .3, 0, 1) * np.clip((Vs / 255 - .3) / .2, 0, 1),
+                   np.clip((Vs / 255 - .6) / .2, 0, 1))                                   # brighter than the ground was: cloud
+    C = ch * (1 - n[..., None]) + n[..., None]
+    return Image.fromarray(np.clip(Vs[..., None] * C, 0, 255).astype(np.uint8), "RGB")
 
 
 def norm_time(t):
@@ -173,7 +229,8 @@ def build_night(area, t, b, t0):
     """after dark the visible channels are empty (EUMETSAT's true colour is plain white): the whole picture comes from
     the GeoColour product (infrared clouds over the night ground), the clouds alone from the 10.5 µm infrared channel"""
     i, la0, lo0, la1, lo1, W, H = area
-    photo = Image.open(io.BytesIO(_get(WMS.format(l="rgb_geocolour", b=b, w=W, h=H, t=t)))).convert("RGB")
+    fake = no_colour(t)       # GeoColour comes with the true colour: when that is late, the last one for the ground
+    photo = Image.open(io.BytesIO(_get(WMS.format(l="rgb_geocolour", b=b, w=W, h=H, t=STATE["rgb"] if fake else t)))).convert("RGB")
     ir = np.asarray(Image.open(io.BytesIO(_get(WMS.format(l="ir105_hrfi", b=b, w=W, h=H, t=t)))).convert("L"), dtype=np.float32)
     px_km = H / ((la1 - la0) * 111.2)
     # colder (brighter) than the ground around it and bright enough: cloud
@@ -200,7 +257,7 @@ def build_night(area, t, b, t0):
     STATE["build_s"] = round(time.time() - t0, 1)
     STATE["built"] += 1
     log(f"sat: area {i} {t} (night) ready in {STATE['build_s']} s ({W}x{H})")
-    return {"photo": photo, "clouds": Image.fromarray(out, "RGBA"), "used": time.time(), "night": True}
+    return {"photo": photo, "clouds": Image.fromarray(out, "RGBA"), "used": time.time(), "night": True, "fake": fake}
 
 
 def build(area, t):
@@ -209,8 +266,11 @@ def build(area, t):
     b = f"{la0:.4f},{lo0:.4f},{la1:.4f},{lo1:.4f}"
     if not _sun(t, (la0 + la1) / 2, (lo0 + lo1) / 2, 1):
         return build_night(area, t, b, t0)
-    rgb = Image.open(io.BytesIO(_get(WMS.format(l="rgb_truecolour", b=b, w=W, h=H, t=t)))).convert("RGB")
+    fake = no_colour(t)
+    rgb = Image.open(io.BytesIO(_get(WMS.format(l="rgb_truecolour", b=b, w=W, h=H, t=STATE["rgb"] if fake else t)))).convert("RGB")
     hd = Image.open(io.BytesIO(_get(WMS.format(l="vis06_hrfi", b=b, w=W, h=H, t=t)))).convert("L")
+    if fake:
+        rgb = fake_rgb(rgb, hd)
     px_km = H / ((la1 - la0) * 111.2)        # pixels per km
     # 1) pan-sharpen: smooth colour times (sharp / smooth sharp)
     r = max(1.0, 1.6 * px_km) / 2
@@ -269,14 +329,17 @@ def build(area, t):
     clouds = Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), "RGBA")
     STATE["build_s"] = round(time.time() - t0, 1)
     STATE["built"] += 1
-    log(f"sat: area {i} {t} ready in {STATE['build_s']} s ({W}x{H})")
-    return {"photo": photo, "clouds": clouds, "used": time.time()}
+    log(f"sat: area {i} {t} ready in {STATE['build_s']} s ({W}x{H})" + (" (own colour: EUMETSAT's is late)" if fake else ""))
+    return {"photo": photo, "clouds": clouds, "used": time.time(), "fake": fake}
 
 
 def get(area, t):
     key = (area[0], t)
     with LOCK:
         hit = CACHE.get(key)
+        if hit and hit.get("fake") and not no_colour(t):
+            del CACHE[key]                     # EUMETSAT's colour has arrived: make it again
+            hit = None
         if hit:
             hit["used"] = time.time()
             return hit
@@ -319,6 +382,10 @@ def disk_save(area, t, e):
         os.replace(f + ".c.tmp", f + ".c.webp")
         if e.get("night"):
             open(f + ".n", "w").close()
+        if e.get("fake"):
+            open(f + ".f", "w").close()
+        elif os.path.exists(f + ".f"):
+            os.remove(f + ".f")
     except Exception as x:
         log("sat: could not save", t, x)
 
@@ -327,6 +394,8 @@ def disk_load(area, t):
     f = _fn(area, t)
     if not f or not (os.path.exists(f + ".p.jpg") and os.path.exists(f + ".c.webp")):
         return None
+    if os.path.exists(f + ".f") and not no_colour(t):
+        return None                            # made without EUMETSAT's colour, which is there now
     try:
         p = Image.open(f + ".p.jpg")
         p.load()
@@ -340,7 +409,7 @@ def disk_load(area, t):
 
 def on_disk(area, t):
     f = _fn(area, t)
-    return bool(f) and os.path.exists(f + ".c.webp")
+    return bool(f) and os.path.exists(f + ".c.webp") and not (os.path.exists(f + ".f") and not no_colour(t))
 
 
 def disk_tidy():
@@ -426,7 +495,8 @@ def loop_archive():
             if t:
                 for a in AREAS:
                     for tk in wanted(a, t):
-                        if (a[0], tk) in CACHE or on_disk(a, tk):
+                        c = CACHE.get((a[0], tk))
+                        if (c and not (c.get("fake") and not no_colour(tk))) or on_disk(a, tk):
                             continue
                         try:
                             get(a, tk)
