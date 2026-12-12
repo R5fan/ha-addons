@@ -350,9 +350,9 @@ def build(area, t):
         # twice as far (at most 3 km), a little darker. Long morning and evening shadows keep their real length.
         real = sun[2] / px_km
         sd = min(W * .02, max(real, min(3.0, max(1.5, 2 * real))) * px_km)
-        dark = .7 - .14 * min(1.0, max(0.0, (real - 2) / 4))
+        dark = .62 - .18 * min(1.0, max(0.0, (real - 2) / 4))
         # small clouds are only a pixel or two: after blurring their shadow would be too faint to see, so lift it
-        sh = _shift(np.minimum(1, _blur(A * 255, max(1.5, 1.2 * px_km)) / 255 * 1.5), -round(sx * sd), -round(sy * sd)) * dark
+        sh = _shift(np.minimum(1, _blur(A * 255, max(1.5, 1.2 * px_km)) / 255 * 1.3), -round(sx * sd), -round(sy * sd)) * dark
         oa = ca + sh * (1 - ca)
         for k in range(3):
             out[..., k] = np.where(oa > 0, out[..., k] * ca / np.maximum(oa, 1e-6), 0)

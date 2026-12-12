@@ -1,3 +1,7 @@
+## 0.9.36
+
+- Cloud shadows a little lighter, most of all with a low sun: 62 % around midday, 44 % late in the day (were 70 % and 56 %).
+
 ## 0.9.35
 
 - Cloud tiles stay crisp when zoomed in far (enlarged as far as needed, up to tile level 9).
