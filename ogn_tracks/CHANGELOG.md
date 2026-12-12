@@ -1,3 +1,7 @@
+## 0.9.26
+
+- Live positions for blocked networks (recent?ogn=1) only use an aircraft's points inside the asked area, so a second aircraft with the same ID on another continent can't move the glider there.
+
 ## 0.9.25
 
 - Two aircraft with the same FLARM ID, one in Namibia and one in Europe, made one track jumping between continents. Tracks now keep only the points near the place asked about (the page sends its site), else near the region with most points.

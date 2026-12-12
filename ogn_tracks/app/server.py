@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.25"
+VERSION = "0.9.26"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -1050,9 +1050,10 @@ class H(BaseHTTPRequestHandler):
                             L = cur.setdefault(dev, [ty, []])
                             L[1].append([t, la / 1e5, lo / 1e5, al])
                         for dev, (ty, pts) in cur.items():
-                            la, lo = pts[-1][1], pts[-1][2]
-                            if bb and not (bb[0] <= la <= bb[2] and bb[1] <= lo <= bb[3]):
-                                continue
+                            if bb:      # only its points inside the box: the same ID may be flying on another continent
+                                pts = [p for p in pts if bb[0] <= p[1] <= bb[2] and bb[1] <= p[2] <= bb[3]]
+                                if not pts:
+                                    continue
                             d = DDB.get(dev)
                             ok = d and d[3]
                             out[dev] = {"y": ty or 1, "r": d[0] if ok else "", "c": d[1] if ok else "", "m": d[2] if d else "", "src": "ogn", "p": pts[-4:]}
