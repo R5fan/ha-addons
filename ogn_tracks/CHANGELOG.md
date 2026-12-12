@@ -1,3 +1,7 @@
+## 0.9.43
+
+- Cloud and satellite tiles also as standard web map tiles (/api/sat/tile?s=merc&z&x&y, zoom 0-13), for the WebGL version of Glidar (MapLibre).
+
 ## 0.9.42
 
 - Transmitters that send broken positions are left out of tracks, flown distances and the netto map. Seen today: one ID (4B5171, not in the glider database) whose longitude jumped between 15° and 19° E every few seconds, which drew long east-west lines across the map and gave '2974 km' free distance.

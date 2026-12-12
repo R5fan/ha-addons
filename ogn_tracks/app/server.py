@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.42"
+VERSION = "0.9.43"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -712,10 +712,14 @@ class H(BaseHTTPRequestHandler):
         try:
             if path == "/api/sat/tile":
                 z, x, y = int(g("z")), int(g("x")), int(g("y"))
-                if not (0 <= z <= 9):
-                    return self.send(400, {"ok": False, "reason": "zoom 0-9"})
-                D = 16.0 / (1 << z)
-                a = SAT.area_box(90 - (y + 1) * D, x * D - 180, 90 - y * D, (x + 1) * D - 180)
+                merc = g("s") == "merc"          # standard web map tiles (WebGL version), else Glidar's tiles in degrees
+                if not (0 <= z <= (13 if merc else 9)):
+                    return self.send(400, {"ok": False, "reason": "zoom out of range"})
+                if merc:
+                    a = SAT.area_box(*SAT.merc_box(z, x, y))
+                else:
+                    D = 16.0 / (1 << z)
+                    a = SAT.area_box(90 - (y + 1) * D, x * D - 180, 90 - y * D, (x + 1) * D - 180)
                 if not a:
                     return self.send(404, {"ok": False, "reason": "outside the satellite areas"})
                 asked = g("t")
@@ -729,7 +733,7 @@ class H(BaseHTTPRequestHandler):
                 t1 = time.time()
                 mode = "clouds" if g("mode") == "clouds" else "photo"
                 hit = (a[0], t, mode, z, x, y) in SAT.TCACHE
-                body = SAT.tile(a, e, t, mode, z, x, y)
+                body = SAT.tile_merc(a, e, t, mode, z, x, y) if merc else SAT.tile(a, e, t, mode, z, x, y)
                 t2 = time.time()
                 # Server-Timing: how long the picture took (made now, read from disk or ready in memory) and the tile
                 st = f'pic;desc="{"memory" if had else "made or read"}";dur={(t1 - t0) * 1000:.0f}, tile;desc="{"cached" if hit else "cut"}";dur={(t2 - t1) * 1000:.0f}'

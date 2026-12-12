@@ -579,6 +579,54 @@ def tile(area, e, t, mode, z, x, y):
     return b
 
 
+def merc_box(z, x, y):
+    """lat/lon box of a web map (Mercator) tile: (la_s, lo_w, la_n, lo_e)"""
+    n = 1 << z
+    lat = lambda yy: math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * yy / n))))
+    return lat(y + 1), x / n * 360 - 180, lat(y), (x + 1) / n * 360 - 180
+
+
+def tile_merc(area, e, t, mode, z, x, y):
+    """the same picture as a standard web map tile (Mercator, z/x/y, TILE_PX pixels), for map engines like MapLibre:
+    cut in degrees with a margin, then each row moved to where Mercator puts it"""
+    key = (area[0], t, mode, "m", z, x, y)
+    with TLOCK:
+        b = TCACHE.get(key)
+    if b:
+        return b
+    M, S, n = 24, TILE_PX, 1 << z
+    lat = lambda py: math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * (y + py / S) / n))))
+    lon = lambda px: (x + px / S) / n * 360 - 180
+    la_n, la_s, lo_w, lo_e = lat(-M), lat(S + M), lon(-M), lon(S + M)
+    W = H = S + 2 * M
+    i, A0, O0, A1, O1, _, _ = area
+    s_, n_, w_, e_ = max(la_s, A0), min(la_n, A1), max(lo_w, O0), min(lo_e, O1)
+    big = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    if n_ > s_ and e_ > w_:
+        X0, X1 = round((w_ - lo_w) / (lo_e - lo_w) * W), round((e_ - lo_w) / (lo_e - lo_w) * W)
+        Y0, Y1 = round((la_n - n_) / (la_n - la_s) * H), round((la_n - s_) / (la_n - la_s) * H)
+        if X1 > X0 and Y1 > Y0:
+            part = crop_img(area, e, mode, s_, w_, n_, e_, X1 - X0, Y1 - Y0, exact=True)
+            if part is not None:
+                big.paste(part.convert("RGBA"), (X0, Y0))
+    a = np.asarray(big, dtype=np.float32)
+    # output row r (Mercator) shows latitude lat(r - M + .5): find that row in the picture cut in degrees
+    rows = np.array([(la_n - lat(r - M + .5)) / (la_n - la_s) * H - .5 for r in range(M, M + S)])
+    r0 = np.clip(np.floor(rows).astype(int), 0, H - 1)
+    r1 = np.clip(r0 + 1, 0, H - 1)
+    f = np.clip(rows - np.floor(rows), 0, 1)[:, None, None]
+    o = a[r0, M:M + S] * (1 - f) + a[r1, M:M + S] * f
+    out = Image.fromarray(np.clip(o + .5, 0, 255).astype(np.uint8), "RGBA")
+    buf = io.BytesIO()
+    out.save(buf, "WEBP", quality=72 if mode == "clouds" else 80, alpha_quality=100, method=3)
+    b = buf.getvalue()
+    with TLOCK:
+        TCACHE[key] = b
+        while len(TCACHE) > 800:
+            TCACHE.pop(next(iter(TCACHE)))
+    return b
+
+
 def crop_img(area, e, mode, la_s, lo_w, la_n, lo_e, w, h, exact=False):
     """the asked part as a picture of w x h pixels (exact) or at most the source's pixels (smoothly enlarged clouds)"""
     i, A0, O0, A1, O1, W, H = area
