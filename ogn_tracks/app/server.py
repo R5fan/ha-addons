@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.41"
+VERSION = "0.9.42"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -427,13 +427,29 @@ def one_region(rows, near):
     return [r for r in rows if hav(r[1] / 1e5, r[2] / 1e5, near[0], near[1]) < 2500]
 
 
+def garbled(rows, sc=1e5):
+    """a transmitter that sends broken positions (seen: one ID whose longitude jumps between 15° and 19° E every few
+    seconds, 'flying' at 90,000 km/h): many steps no aircraft can fly. rows: (t ms, lat 1e5, lon 1e5, ...)"""
+    if len(rows) < 30:
+        return False
+    bad = n = 0
+    for a, b in zip(rows, rows[1:]):
+        dt = (b[0] - a[0]) / 3.6e6
+        if dt <= 0:
+            continue
+        n += 1
+        if _km((0, a[1] / sc, a[2] / sc), (0, b[1] / sc, b[2] / sc)) / dt > 400:
+            bad += 1
+    return bad >= 8 and bad > 0.04 * n
+
+
 def track_query(c, devs, frm, to, since, step, near=None):
     out = {}
     for dev in devs:
         rows = c.execute("SELECT t,lat,lon,alt,src FROM pts WHERE dev=? AND t>=? AND t<=? AND t>? ORDER BY t",
                          (dev, frm, to, since)).fetchall()
         rows = one_region(rows, near)
-        if not rows:
+        if not rows or garbled(rows):
             continue
         pts, lt = [], -10 ** 15
         for i, (t, la, lo, al, sc) in enumerate(rows):
@@ -1253,6 +1269,8 @@ def flown_since(c, since):
         tracks.setdefault(dev, []).append((t, la / 1e5, lo / 1e5, al or 0))
     out = {}
     for dev, h in tracks.items():
+        if garbled(h, 1):
+            continue
         h = sane_track(h)
         if not h:
             continue

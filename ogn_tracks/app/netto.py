@@ -149,6 +149,8 @@ def compute(c, t_end, near, ddir, skip=()):
         x, y = (lo - near[1]) * K * 111.2, (la - near[0]) * 111.2
         dt = np.maximum(np.diff(t), 1)
         sp = np.r_[0, np.hypot(np.diff(x), np.diff(y)) / dt * 3600]
+        if (sp > 400).sum() >= 8 and (sp > 400).mean() > 0.04:    # a transmitter sending broken positions
+            continue
         ok = sp < 300
         t, la, lo, a, x, y, sp = t[ok], la[ok], lo[ok], a[ok], x[ok], y[ok], sp[ok]
         if len(t) < 20:

@@ -1,3 +1,7 @@
+## 0.9.42
+
+- Transmitters that send broken positions are left out of tracks, flown distances and the netto map. Seen today: one ID (4B5171, not in the glider database) whose longitude jumped between 15° and 19° E every few seconds, which drew long east-west lines across the map and gave '2974 km' free distance.
+
 ## 0.9.41
 
 - Cloud shadows fade out as the sun gets low (from 12° down to 3°). Before, evening pictures had long, very dark shadows that looked patchy and jumped to none at all when the night picture took over.
