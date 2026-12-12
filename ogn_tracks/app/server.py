@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.50"
+VERSION = "0.9.51"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -614,25 +614,35 @@ def wind_grid(la0, la1, lo0, lo1, at_ms=None):
     box = (la0, la1, lo0, lo1)
     key = box + (want,)
     with WIND_LOCK:
-        if key in WIND_CACHE and WIND_CACHE[key]["_f"] == now_hr:
-            return WIND_CACHE[key]
         raw = WIND_RAW.get(box)
-    if not raw or raw["hr"] != now_hr:
+        if key in WIND_CACHE and raw and WIND_CACHE[key]["_f"] == raw["hr"]:
+            return WIND_CACHE[key]
+    # one Open-Meteo call per area every 3 hours is plenty (it holds yesterday to tomorrow, hour by hour). Open-Meteo counts
+    # every grid point as a call, and hourly calls for several areas ran past its daily limit (New Zealand got no wind).
+    # When Open-Meteo refuses, the last data it gave keeps being used.
+    if not raw or (now_hr - raw["hr"] >= 3 and now_hr != raw.get("fail")):
         lats = [round(la1 - j * d, 3) for j in range(ny) for i in range(nx)]   # north to south, west to east
         lons = [round(lo0 + i * d, 3) for j in range(ny) for i in range(nx)]
         hv = ",".join(f"wind_speed_{s},wind_direction_{s}" for _, s in WIND_LV)
         url = ("https://api.open-meteo.com/v1/forecast?latitude=" + ",".join(map(str, lats)) + "&longitude=" + ",".join(map(str, lons)) +
                "&hourly=" + hv + "&wind_speed_unit=kmh&timezone=GMT&past_days=2&forecast_days=2")
         req = urllib.request.Request(url, headers={"User-Agent": "ogn-track-recorder/" + VERSION + " (glidar.org)"})
-        with urllib.request.urlopen(req, timeout=40) as r:
-            js = json.load(r)
-        raw = {"hr": now_hr, "js": js if isinstance(js, list) else [js]}
-        with WIND_LOCK:
-            WIND_RAW[box] = raw
-            if len(WIND_RAW) > 8:
-                WIND_RAW.pop(next(iter(WIND_RAW)))
+        try:
+            with urllib.request.urlopen(req, timeout=40) as r:
+                js = json.load(r)
+        except Exception as e:
+            if not raw:
+                raise
+            raw["fail"] = now_hr
+            log(f"wind: Open-Meteo did not answer ({str(e)[:80]}); using the data from {now_hr - raw['hr']} h ago")
+        else:
+            raw = {"hr": now_hr, "js": js if isinstance(js, list) else [js]}
+            with WIND_LOCK:
+                WIND_RAW[box] = raw
+                if len(WIND_RAW) > 8:
+                    WIND_RAW.pop(next(iter(WIND_RAW)))
     target = want * 3600
-    out = {"la0": la0, "la1": la1, "lo0": lo0, "lo1": lo1, "d": d, "nx": nx, "ny": ny, "t": None, "lv": {}, "_f": now_hr}
+    out = {"la0": la0, "la1": la1, "lo0": lo0, "lo1": lo1, "d": d, "nx": nx, "ny": ny, "t": None, "lv": {}, "_f": raw["hr"]}
     for k, s_ in WIND_LV:
         out["lv"][k] = {"s": [], "dir": []}
     for o in raw["js"]:
@@ -1002,7 +1012,7 @@ class H(BaseHTTPRequestHandler):
                     except ValueError as e:
                         return self.send(400, {"error": str(e) or "bbox=south,west,north,east"})
                     except Exception as e:
-                        return self.send(502, {"error": "wind data not available: " + str(e)[:100]})
+                        return self.send(503, {"error": "wind data not available: " + str(e)[:100]})
                 if path == "/api/sync":
                     # for a backup server: trackers, phones and their recent positions (needs the admin key)
                     if not OPT.get("admin_key") or (q.get("key") or [""])[0] != OPT["admin_key"]:
