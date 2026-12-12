@@ -14,13 +14,17 @@ try:
 except Exception as _e:
     SAT = None
     _SAT_ERR = str(_e)
+try:
+    import netto as NETTO     # netto map, also numpy and Pillow
+except Exception:
+    NETTO = None
 import urllib.request
 import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.39"
+VERSION = "0.9.40"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -975,6 +979,19 @@ class H(BaseHTTPRequestHandler):
                     for d in devs:
                         pts += [[d] + list(r) for r in c.execute("SELECT t,lat,lon,alt,src FROM pts WHERE dev=? AND t>? ORDER BY t LIMIT 5000", (d, since))]
                     return self.send(200, {"now": now, "shares": shares, "phones": phones, "pts": pts, "version": VERSION})
+                if path == "/api/netto":
+                    # netto map: air going up or down along the gliders' paths in the last hour (see netto.py)
+                    if NETTO is None:
+                        return self.send(404, {"error": "needs numpy and Pillow"})
+                    try:
+                        te = min(int(q.get("t", [now])[0]), now)
+                        near = tuple(float(x) for x in q["near"][0].split(","))[:2]
+                    except Exception:
+                        return self.send(400, {"error": "near=lat,lon and optional t"})
+                    skip = {d for (d,) in c.execute("SELECT dev FROM ddb WHERE tracked=0")}
+                    t_ = time.time()
+                    r = NETTO.netto_map(c, te, near, os.path.join(DATA, "dem"), skip)
+                    return self.send(200, r, extra={"Server-Timing": "netto;dur=%d" % ((time.time() - t_) * 1000)})
                 if path == "/api/thermals":
                     try:
                         te = int(q.get("t", [now])[0])

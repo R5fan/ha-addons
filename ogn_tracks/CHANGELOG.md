@@ -1,3 +1,7 @@
+## 0.9.40
+
+- Netto map (/api/netto?near=lat,lon&t=): how much the air went up or down along the gliders' paths in the last hour, from the stored tracks. Vertical speed plus the glider's own sink (a polar by glider type, total energy so pull-ups don't count as lift), wind from how circling gliders drift. Low points (circuits, aerotows) and the first minutes after take-off are left out. A new map every 2 minutes, also for past moments. Ground heights come from Mapterhorn and are kept in /data/dem.
+
 ## 0.9.39
 
 - A new satellite picture is announced to pages only once it is ready: until then pages keep the previous one, and the new one is made in the background. Before, every page waited 20-40 s for it with an old or empty cloud layer.
