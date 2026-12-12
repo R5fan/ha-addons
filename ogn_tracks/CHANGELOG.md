@@ -1,3 +1,7 @@
+## 0.9.19
+
+- Clouds on map at night now also work on cold winter nights (Benelux): the clouds are taken from the GeoColour picture as well, as the infrared thresholds were set for warm Namibian ground and saw nothing.
+
 ## 0.9.18
 
 - Backup self-update: if Home Assistant refuses to let the add-on update itself, it now switches on Home Assistant's own "Auto update" for the add-on instead (which then installs new versions on its own), and the status shows what happened instead of staying at "updating".

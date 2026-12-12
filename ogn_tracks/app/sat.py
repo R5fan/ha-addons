@@ -180,6 +180,13 @@ def build_night(area, t, b, t0):
     det = ir - _blur(ir, max(6.0, 25 * px_km) / 2)
     a = np.clip((ir - 95) / 70, 0, 1)
     a = np.maximum(a * np.clip((det + 10) / 25, 0, 1), np.clip((det - 12) / 30, 0, 1) * np.clip((ir - 80) / 40, 0, 1))
+    # cold winter nights (Europe): the whole infrared picture is dark and the fixed thresholds see nothing; the GeoColour
+    # picture still shows the clouds as bluish white over the dark ground (city lights are yellow, so they are left out)
+    g = np.asarray(photo, dtype=np.float32)
+    a3 = np.clip((g[..., 2] - 70) / 60, 0, 1) * np.clip((g[..., 2] - g[..., 0] + 10) / 25, 0, 1)
+    a3 = np.clip((_blur(a3 * 255, 1.2) / 255 - .25) / .5, 0, 1)
+    a = np.maximum(a, a3)
+    del g, a3
     A = a * a * (3 - 2 * a)
     v = np.clip(200 + ir * .22, 200, 252)
     out = np.empty((H, W, 4), dtype=np.uint8)
