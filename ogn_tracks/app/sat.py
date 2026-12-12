@@ -318,9 +318,13 @@ def build(area, t):
     ca = A * (252 / 255)
     del v
     # 3) soft ground shadow away from the sun
-    if sun and sun[2] > 0:
-        sd = min(W * .02, sun[2])
-        sh = _shift(_blur(A * 255, max(1.5, 1.2 * px_km)) / 255, -round(sx * sd), -round(sy * sd)) * .36
+    if sun:
+        # around midday the real shadow (about 1 km) hides under its own cumulus: show it at least 1.5 km away and up to
+        # twice as far (at most 3 km), a little darker. Long morning and evening shadows keep their real length.
+        real = sun[2] / px_km
+        sd = min(W * .02, max(real, min(3.0, max(1.5, 2 * real))) * px_km)
+        dark = .45 - .09 * min(1.0, max(0.0, (real - 2) / 4))
+        sh = _shift(_blur(A * 255, max(1.5, 1.2 * px_km)) / 255, -round(sx * sd), -round(sy * sd)) * dark
         oa = ca + sh * (1 - ca)
         for k in range(3):
             out[..., k] = np.where(oa > 0, out[..., k] * ca / np.maximum(oa, 1e-6), 0)

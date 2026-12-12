@@ -1,3 +1,7 @@
+## 0.9.27
+
+- Cloud shadows show better around midday: the real shadow (about 1 km away when the sun is high) hid under its own cumulus. It is now drawn at least 1.5 km away and up to twice as far (at most 3 km), and a little darker; long morning and evening shadows keep their real length and darkness. Applies to newly made pictures.
+
 ## 0.9.26
 
 - Live positions for blocked networks (recent?ogn=1) only use an aircraft's points inside the asked area, so a second aircraft with the same ID on another continent can't move the glider there.
