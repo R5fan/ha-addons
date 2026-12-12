@@ -351,7 +351,8 @@ def build(area, t):
         real = sun[2] / px_km
         sd = min(W * .02, max(real, min(3.0, max(1.5, 2 * real))) * px_km)
         dark = .7 - .14 * min(1.0, max(0.0, (real - 2) / 4))
-        sh = _shift(_blur(A * 255, max(1.5, 1.2 * px_km)) / 255, -round(sx * sd), -round(sy * sd)) * dark
+        # small clouds are only a pixel or two: after blurring their shadow would be too faint to see, so lift it
+        sh = _shift(np.minimum(1, _blur(A * 255, max(1.5, 1.2 * px_km)) / 255 * 1.5), -round(sx * sd), -round(sy * sd)) * dark
         oa = ca + sh * (1 - ca)
         for k in range(3):
             out[..., k] = np.where(oa > 0, out[..., k] * ca / np.maximum(oa, 1e-6), 0)
@@ -483,13 +484,13 @@ def wanted(area, latest_t):
 def smooth_up(p, f):
     """Zoomed in, the satellite's pixels (about 1 km) show as blocks. Enlarge smoothly, then make the cloud edges a
     little crisper again, so clouds get round soft outlines instead of steps. Shadows (dark) keep their soft edges."""
-    p = p.filter(ImageFilter.GaussianBlur(.8))
+    p = p.filter(ImageFilter.GaussianBlur(.6))
     up = np.asarray(p.resize((max(1, round(p.size[0] * f)), max(1, round(p.size[1] * f))), Image.BICUBIC).convert("RGBA"),
                     dtype=np.float32).copy()
     al = up[..., 3] / 255
     w = np.clip((up[..., :3].mean(2) / 255 - .55) / .2, 0, 1)        # 1: bright cloud, 0: dark shadow
-    k = (1 + .75 * f) * w + (1 + .15 * f) * (1 - w)                  # crisp cloud edges, shadows a little firmer
-    up[..., 3] = np.clip((al - .45) * k + .45, 0, 1) * 255
+    cv = np.clip((al - .45) * (1 + 1.25 * f) + .45, 0, 1)             # crisp cloud edges; shadows stay as they are
+    up[..., 3] = np.clip(al + (cv - al) * np.where(cv > al, w, w ** 4), 0, 1) * 255   # thin only where clearly cloud: no light rim
     return Image.fromarray(np.clip(up, 0, 255).astype(np.uint8), "RGBA")
 
 

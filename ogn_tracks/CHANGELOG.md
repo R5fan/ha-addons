@@ -1,3 +1,8 @@
+## 0.9.32
+
+- Zoomed-in clouds even crisper (less smoothing, harder cloud edges), without a light rim around them.
+- Small clouds (one or two satellite pixels) now cast a visible shadow too.
+
 ## 0.9.31
 
 - Zoomed-in clouds crisper: less smoothing and much sharper cloud edges, so cumulus get clear round outlines instead of a soft blur.
