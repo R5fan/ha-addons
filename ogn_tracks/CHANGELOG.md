@@ -1,3 +1,7 @@
+## 0.9.21
+
+- A phone joined to a glider now only fills the gaps in OGN: positions from moments when OGN heard the glider are left out (the phone can be on the ground at the field while the glider flies). Stray phone positions already mixed into a glider's track (spikes back to the field) are removed once at start.
+
 ## 0.9.20
 
 - A glider's ADS-B transponder (or a phone whose identifier is not the registration) that keeps flying right next to an OGN glider for 5 minutes, with no other glider that close, now joins that glider's track instead of showing up as a second, unnamed aircraft. Earlier positions move along.
