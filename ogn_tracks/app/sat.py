@@ -205,7 +205,7 @@ def _sun(t, la, lo, px_per_km, h_km=2.0):
     az = math.atan2(-math.sin(ha), math.tan(dec) * math.cos(phi) - math.sin(phi) * math.cos(ha))
     if el < .05:
         return None
-    return math.sin(az), -math.cos(az), min(15, h_km / math.tan(el)) * px_per_km
+    return math.sin(az), -math.cos(az), min(15, h_km / math.tan(el)) * px_per_km, math.degrees(el)
 
 
 # Typical cloud heights for the shadow and the position correction: tops (above sea level) for where the satellite
@@ -351,6 +351,9 @@ def build(area, t):
         real = sun[2] / px_km
         sd = min(W * .02, max(real, min(3.0, max(1.5, 2 * real))) * px_km)
         dark = .62 - .18 * min(1.0, max(0.0, (real - 2) / 4))
+        # with the sun low (under 12°) shadows get fainter, gone at 3°: their length is a guess by then (cloud heights),
+        # the picture itself turns dark, and the night picture that follows has none
+        dark *= min(1.0, max(0.0, (sun[3] - 3) / 9))
         # small clouds are only a pixel or two: after blurring their shadow would be too faint to see, so lift it
         sh = _shift(np.minimum(1, _blur(A * 255, max(1.5, 1.2 * px_km)) / 255 * 1.3), -round(sx * sd), -round(sy * sd)) * dark
         oa = ca + sh * (1 - ca)

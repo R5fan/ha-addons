@@ -1,3 +1,7 @@
+## 0.9.41
+
+- Cloud shadows fade out as the sun gets low (from 12° down to 3°). Before, evening pictures had long, very dark shadows that looked patchy and jumped to none at all when the night picture took over.
+
 ## 0.9.40
 
 - Netto map (/api/netto?near=lat,lon&t=): how much the air went up or down along the gliders' paths in the last hour, from the stored tracks. Vertical speed plus the glider's own sink (a polar by glider type, total energy so pull-ups don't count as lift), wind from how circling gliders drift. Low points (circuits, aerotows) and the first minutes after take-off are left out. A new map every 2 minutes, also for past moments. Ground heights come from Mapterhorn and are kept in /data/dem.
