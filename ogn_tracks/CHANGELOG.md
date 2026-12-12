@@ -1,3 +1,7 @@
+## 0.9.35
+
+- Cloud tiles stay crisp when zoomed in far (enlarged as far as needed, up to tile level 9).
+
 ## 0.9.34
 
 - Cloud tiles are made with a margin and then cut, so neighbouring tiles join without visible edges.

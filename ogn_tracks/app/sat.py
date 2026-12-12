@@ -489,7 +489,7 @@ def smooth_up(p, f):
                     dtype=np.float32).copy()
     al = up[..., 3] / 255
     w = np.clip((up[..., :3].mean(2) / 255 - .55) / .2, 0, 1)        # 1: bright cloud, 0: dark shadow
-    cv = np.clip((al - .45) * (1 + 1.25 * f) + .45, 0, 1)             # crisp cloud edges; shadows stay as they are
+    cv = np.clip((al - .45) * min(8, 1 + 1.25 * f) + .45, 0, 1)             # crisp cloud edges; shadows stay as they are
     up[..., 3] = np.clip(al + (cv - al) * np.where(cv > al, w, w ** 4), 0, 1) * 255   # thin only where clearly cloud: no light rim
     return Image.fromarray(np.clip(up, 0, 255).astype(np.uint8), "RGBA")
 
@@ -557,7 +557,7 @@ def crop_img(area, e, mode, la_s, lo_w, la_n, lo_e, w, h, exact=False):
     y1 = (A1 - la_s) / (A1 - A0) * H
     sw, sh = max(1, int(round(x1 - x0))), max(1, int(round(y1 - y0)))
     im = e["clouds" if mode == "clouds" else "photo"]
-    f = min(4.0, w / sw)
+    f = min(40.0 if exact else 4.0, w / sw)          # tiles: enlarged as far as needed when zoomed far in
     if mode == "clouds":
         if f >= 1.3:
             p = smooth_up(im.convert("RGBa").resize((sw, sh), Image.BILINEAR, box=(x0, y0, x1, y1)), f)
