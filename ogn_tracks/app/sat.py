@@ -517,20 +517,27 @@ def tile(area, e, t, mode, z, x, y):
         b = TCACHE.get(key)
     if b:
         return b
+    # made with a margin of 24 pixels all round and then cut: the smoothing then sees the neighbouring tiles' clouds,
+    # so tiles join without visible edges
+    M = 24
     D = 16.0 / (1 << z)
-    lo_w, la_n = x * D - 180, 90 - y * D
-    lo_e, la_s = lo_w + D, la_n - D
+    pd = D * M / TILE_PX
+    lo_w, la_n = x * D - 180 - pd, 90 - y * D + pd
+    S = TILE_PX + 2 * M
+    lo_e, la_s = lo_w + D + 2 * pd, la_n - D - 2 * pd
+    Dx = D + 2 * pd
     i, A0, O0, A1, O1, W, H = area
     s_, n_, w_, e_ = max(la_s, A0), min(la_n, A1), max(lo_w, O0), min(lo_e, O1)
-    out = Image.new("RGBA", (TILE_PX, TILE_PX), (0, 0, 0, 0))
+    big = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     if n_ > s_ and e_ > w_:
-        px = lambda lo: (lo - lo_w) / D * TILE_PX
-        py = lambda la: (la_n - la) / D * TILE_PX
+        px = lambda lo: (lo - lo_w) / Dx * S
+        py = lambda la: (la_n - la) / Dx * S
         X0, X1, Y0, Y1 = round(px(w_)), round(px(e_)), round(py(n_)), round(py(s_))
         if X1 > X0 and Y1 > Y0:
             part = crop_img(area, e, mode, s_, w_, n_, e_, X1 - X0, Y1 - Y0, exact=True)
             if part is not None:
-                out.paste(part.convert("RGBA"), (X0, Y0))
+                big.paste(part.convert("RGBA"), (X0, Y0))
+    out = big.crop((M, M, M + TILE_PX, M + TILE_PX))
     buf = io.BytesIO()
     out.save(buf, "WEBP", quality=72 if mode == "clouds" else 80, alpha_quality=100, method=3)
     b = buf.getvalue()

@@ -1,3 +1,7 @@
+## 0.9.34
+
+- Cloud tiles are made with a margin and then cut, so neighbouring tiles join without visible edges.
+
 ## 0.9.33
 
 - Cloud and satellite pictures also as tiles (/api/sat/tile): a fixed grid of 512-pixel squares, so the map can fetch them side by side and in parallel, and browsers and Cloudflare can keep them. Zoomed in, tiles get the same smooth enlargement as before.
