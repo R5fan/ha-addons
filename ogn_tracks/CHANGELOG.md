@@ -1,3 +1,9 @@
+## 0.9.30
+
+- Clouds no longer look blocky when zoomed in: the part you look at is enlarged smoothly (up to 4×) and the cloud edges are made crisp again, giving round soft outlines instead of 1 km steps. Shadows keep soft edges.
+- Darker cloud shadows: 70 % around midday, 56 % with a low sun.
+- The stored cloud pictures now live in Home Assistant's media folder, media/glidar/sat (next to the heatmaps), so you can look at them in the Media browser or over Samba. Pictures from earlier versions move over by themselves after the update.
+
 ## 0.9.29
 
 - Trackers page: a phone's last contact also says how old the position it sent was, marked "catching up" when it is more than 2 minutes behind (Traccar Client sending its offline buffer). The two new reasons for left-out phone positions are translated.

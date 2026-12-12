@@ -48,8 +48,13 @@ def setup(areas, logger, light=False, data=None):
     if light:
         KEEP, BACK_S = 4, 0
     elif data:
-        ARCH = os.path.join(data, "sat")
+        # in Home Assistant's media folder (next to the heatmaps), so the pictures can be looked at; earlier versions
+        # kept them in the add-on's private data folder: those move over in the background
+        old = os.path.join(data, "sat")
+        ARCH = "/media/glidar/sat" if os.path.isdir("/media") else old
         KEEP = 12                    # the rest is on disk
+        if ARCH != old and os.path.isdir(old):
+            threading.Thread(target=_move_old, args=(old, ARCH), daemon=True).start()
     for i, a in enumerate(areas):
         la, lo, km = (float(x) for x in str(a).split(","))
         if ARCH:
@@ -145,6 +150,28 @@ def fake_rgb(tc, vis):
                    np.clip((Vs / 255 - .6) / .2, 0, 1))                                   # brighter than the ground was: cloud
     C = ch * (1 - n[..., None]) + n[..., None]
     return Image.fromarray(np.clip(Vs[..., None] * C, 0, 255).astype(np.uint8), "RGB")
+
+
+def _move_old(old, new):
+    import shutil
+    n = 0
+    for root, _, files in os.walk(old):
+        dst = os.path.join(new, os.path.relpath(root, old))
+        try:
+            os.makedirs(dst, exist_ok=True)
+        except Exception:
+            continue
+        for f in files:
+            try:
+                if not os.path.exists(os.path.join(dst, f)):
+                    shutil.move(os.path.join(root, f), os.path.join(dst, f))
+                    n += 1
+                else:
+                    os.remove(os.path.join(root, f))
+            except Exception:
+                pass
+    shutil.rmtree(old, ignore_errors=True)
+    log(f"sat: moved {n} stored pictures to {new}")
 
 
 def norm_time(t):
@@ -323,7 +350,7 @@ def build(area, t):
         # twice as far (at most 3 km), a little darker. Long morning and evening shadows keep their real length.
         real = sun[2] / px_km
         sd = min(W * .02, max(real, min(3.0, max(1.5, 2 * real))) * px_km)
-        dark = .6 - .12 * min(1.0, max(0.0, (real - 2) / 4))
+        dark = .7 - .14 * min(1.0, max(0.0, (real - 2) / 4))
         sh = _shift(_blur(A * 255, max(1.5, 1.2 * px_km)) / 255, -round(sx * sd), -round(sy * sd)) * dark
         oa = ca + sh * (1 - ca)
         for k in range(3):
@@ -453,6 +480,19 @@ def wanted(area, latest_t):
     return out
 
 
+def smooth_up(p, f):
+    """Zoomed in, the satellite's pixels (about 1 km) show as blocks. Enlarge smoothly, then make the cloud edges a
+    little crisper again, so clouds get round soft outlines instead of steps. Shadows (dark) keep their soft edges."""
+    p = p.filter(ImageFilter.GaussianBlur(1.2))
+    up = np.asarray(p.resize((max(1, round(p.size[0] * f)), max(1, round(p.size[1] * f))), Image.BICUBIC).convert("RGBA"),
+                    dtype=np.float32).copy()
+    al = up[..., 3] / 255
+    w = np.clip((up[..., :3].mean(2) / 255 - .62) / .2, 0, 1)        # only the bright, cloud part
+    k = 1.5 + .25 * f
+    up[..., 3] = np.clip(al + w * (np.clip((al - .45) * k + .45, 0, 1) - al), 0, 1) * 255
+    return Image.fromarray(np.clip(up, 0, 255).astype(np.uint8), "RGBA")
+
+
 def crop(area, e, mode, la_s, lo_w, la_n, lo_e, w, h):
     """the asked part, cut to the area; returns (bytes, ctype, (la_s, lo_w, la_n, lo_e))"""
     i, A0, O0, A1, O1, W, H = area
@@ -465,14 +505,20 @@ def crop(area, e, mode, la_s, lo_w, la_n, lo_e, w, h):
     y0 = (A1 - la_n) / (A1 - A0) * H
     y1 = (A1 - la_s) / (A1 - A0) * H
     # never more pixels than the source has
-    w = max(16, min(w, 2048, int(round(x1 - x0))))
-    h = max(16, min(h, 2048, int(round(y1 - y0))))
+    sw, sh = max(1, int(round(x1 - x0))), max(1, int(round(y1 - y0)))
+    want = min(w, 2048)
+    w = max(16, min(w, 2048, sw))
+    h = max(16, min(h, 2048, sh))
     im = e["clouds" if mode == "clouds" else "photo"]
     buf = io.BytesIO()
+    f = min(4.0, want / sw, 2048 / max(sw, sh))
+    if mode == "clouds" and f >= 1.3:
+        part = smooth_up(im.convert("RGBa").resize((sw, sh), Image.BILINEAR, box=(x0, y0, x1, y1)), f)
     if mode == "clouds":
-        part = im.convert("RGBa").resize((w, h), Image.BILINEAR, box=(x0, y0, x1, y1)).convert("RGBA")
+        if f < 1.3:
+            part = im.convert("RGBa").resize((w, h), Image.BILINEAR, box=(x0, y0, x1, y1)).convert("RGBA")
         try:
-            part.save(buf, "WEBP", quality=70, alpha_quality=70, method=3)
+            part.save(buf, "WEBP", quality=70, alpha_quality=100 if f >= 1.3 else 70, method=3)   # smooth alpha bands when lossy
             ct = "image/webp"
         except Exception:                      # Pillow without WebP
             buf = io.BytesIO()
