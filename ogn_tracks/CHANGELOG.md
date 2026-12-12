@@ -1,3 +1,7 @@
+## 0.9.48
+
+- Satellite pictures (and their cut tiles) of 12 December 2026 are kept until the end of December instead of two days: a good test day. Tracks are kept for retention_days as before (30 by default).
+
 ## 0.9.47
 
 - Himawari areas: pictures saved by older versions (which tried Meteosat there and got nothing) are made again from Himawari, and their cut tiles thrown away.

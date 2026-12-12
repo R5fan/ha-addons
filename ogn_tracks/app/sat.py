@@ -46,6 +46,8 @@ log = print
 ARCH = None          # folder with the prepared pictures of today and yesterday (main server only)
 ARCH_H = 54          # hours kept on disk: all of yesterday and today
 DIRS = {}            # area index -> its folder
+# days whose pictures (and cut tiles) are kept past the usual two days, until the date given: good test days
+KEEP_DAYS = {"20261212": "2026-12-31"}
 
 
 def setup(areas, logger, light=False, data=None):
@@ -509,7 +511,7 @@ def disk_save(area, t, e):
         return
     try:
         tt = datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp()
-        if time.time() - tt > ARCH_H * 3600:
+        if time.time() - tt > ARCH_H * 3600 and re.sub(r"[^0-9]", "", t)[:8] not in KEEP_DAYS:
             return
         e["photo"].save(f + ".p.tmp", "JPEG", quality=88)
         e["clouds"].save(f + ".c.tmp", "WEBP", quality=82, alpha_quality=85, method=2)
@@ -590,6 +592,8 @@ def disk_tidy():
         for n in os.listdir(d):
             try:
                 tt = datetime.strptime(n[:12], "%Y%m%d%H%M").replace(tzinfo=timezone.utc).timestamp()
+                if n[:8] in KEEP_DAYS and time.strftime("%Y-%m-%d", time.gmtime()) <= KEEP_DAYS[n[:8]]:
+                    continue
                 if tt < cut:
                     pth = os.path.join(d, n)
                     shutil.rmtree(pth) if os.path.isdir(pth) else os.remove(pth)
