@@ -1,3 +1,7 @@
+## 0.9.38
+
+- Cloud tiles tell how long they took (Server-Timing: making or reading the picture, cutting the tile), for Glidar's debug overlay (?debug=1).
+
 ## 0.9.37
 
 - The free distance on the glider card (worked out on the server) now ignores points from another continent under the same ID and points the glider could not have reached (over 350 km/h). Two Namibian gliders showed 51,000 km.

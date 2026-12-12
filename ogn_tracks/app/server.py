@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.37"
+VERSION = "0.9.38"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -671,6 +671,7 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Access-Control-Allow-Origin", OPT["cors_origin"])
         self.send_header("Cache-Control", cache)
+        self.send_header("Timing-Allow-Origin", "*")       # lets Glidar's debug overlay see how long requests took
         self.role_headers()
         if gz:
             self.send_header("Content-Encoding", "gzip")
@@ -702,10 +703,17 @@ class H(BaseHTTPRequestHandler):
                 if not t:
                     return self.send(503, {"ok": False, "reason": "no satellite time"})
                 SAT.SEEN[a[0]] = time.time()
+                t0 = time.time()
+                had = (a[0], t) in SAT.CACHE
                 e = SAT.get(a, t)
+                t1 = time.time()
                 mode = "clouds" if g("mode") == "clouds" else "photo"
+                hit = (a[0], t, mode, z, x, y) in SAT.TCACHE
                 body = SAT.tile(a, e, t, mode, z, x, y)
-                return self.send(200, body, "image/webp", extra={"X-Sat-Time": t, "X-Sat-Night": "1" if e.get("night") else "0"},
+                t2 = time.time()
+                # Server-Timing: how long the picture took (made now, read from disk or ready in memory) and the tile
+                st = f'pic;desc="{"memory" if had else "made or read"}";dur={(t1 - t0) * 1000:.0f}, tile;desc="{"cached" if hit else "cut"}";dur={(t2 - t1) * 1000:.0f}'
+                return self.send(200, body, "image/webp", extra={"X-Sat-Time": t, "X-Sat-Night": "1" if e.get("night") else "0", "Server-Timing": st},
                                  cache="public, max-age=86400, immutable" if asked else "public, max-age=300")
             if path == "/api/sat/info":
                 a = SAT.area_for(float(g("la")), float(g("lo")))
