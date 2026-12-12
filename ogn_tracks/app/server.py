@@ -20,7 +20,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.24"
+VERSION = "0.9.25"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -403,11 +403,32 @@ def qint(q, k, d=None):
         return d
 
 
-def track_query(c, devs, frm, to, since, step):
+def region_of(la, lo):
+    """index of the nearest recorded region (lat/lon in degrees)"""
+    return min(range(len(OPT["regions"])), key=lambda i: hav(la, lo, OPT["regions"][i][0], OPT["regions"][i][1]))
+
+
+def one_region(rows, near):
+    """The same device ID can be heard in two regions at once (two gliders sharing a FLARM ID, one in Namibia and one
+    in Europe): keep only the points within 2500 km of the place asked about (near), else of the region with most points"""
+    if len(OPT["regions"]) < 2 or not rows:
+        return rows
+    lat = [r[1] for r in rows]
+    if max(lat) - min(lat) < 9e5 and max(r[2] for r in rows) - min(r[2] for r in rows) < 9e5:
+        return rows                                    # all within about 1000 km
+    if not near:
+        reg = [region_of(r[1] / 1e5, r[2] / 1e5) for r in rows]
+        g = max(set(reg), key=reg.count)
+        near = OPT["regions"][g][:2]
+    return [r for r in rows if hav(r[1] / 1e5, r[2] / 1e5, near[0], near[1]) < 2500]
+
+
+def track_query(c, devs, frm, to, since, step, near=None):
     out = {}
     for dev in devs:
         rows = c.execute("SELECT t,lat,lon,alt,src FROM pts WHERE dev=? AND t>=? AND t<=? AND t>? ORDER BY t",
                          (dev, frm, to, since)).fetchall()
+        rows = one_region(rows, near)
         if not rows:
             continue
         pts, lt = [], -10 ** 15
@@ -1051,7 +1072,16 @@ class H(BaseHTTPRequestHandler):
                             rows = c.execute("SELECT DISTINCT dev FROM pts WHERE t>=? AND t<=?", (max(frm, since), to)).fetchall()
                         ids = [r[0] for r in rows]
                     ids = ids[:300]
-                    out = track_query(c, ids, frm, to, since, step)
+                    near = None
+                    try:
+                        if q.get("near"):
+                            near = tuple(float(x) for x in q["near"][0].split(","))[:2]
+                        elif bb:
+                            b4 = [float(x) for x in bb.split(",")]
+                            near = ((b4[0] + b4[2]) / 2, (b4[1] + b4[3]) / 2)
+                    except Exception:
+                        near = None
+                    out = track_query(c, ids, frm, to, since, step, near)
                     if bb:
                         s, w, n, e = (float(x) for x in bb.split(","))
                         out = {k: v for k, v in out.items() if any(s <= p[1] <= n and w <= p[2] <= e for p in v["p"])}
@@ -1059,7 +1089,11 @@ class H(BaseHTTPRequestHandler):
                 m = re.match(r"^/api/(track|igc)/([0-9A-Fa-f]{6})$", path)
                 if m:
                     dev = m.group(2).upper()
-                    out = track_query(c, [dev], frm, to, since, step)
+                    try:
+                        near = tuple(float(x) for x in q["near"][0].split(","))[:2] if q.get("near") else None
+                    except Exception:
+                        near = None
+                    out = track_query(c, [dev], frm, to, since, step, near)
                     if m.group(1) == "track":
                         return self.send(200, {"now": now, "ac": out})
                     if dev not in out:

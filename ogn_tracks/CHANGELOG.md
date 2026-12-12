@@ -1,3 +1,7 @@
+## 0.9.25
+
+- Two aircraft with the same FLARM ID, one in Namibia and one in Europe, made one track jumping between continents. Tracks now keep only the points near the place asked about (the page sends its site), else near the region with most points.
+
 ## 0.9.24
 
 - Traccar: when the phone loses GPS, Traccar Client keeps sending its last fix with a new time. Those repeats, and any phone position the glider could not have reached from its previous point (over 400 km/h), are now left out. Such positions already stored in the last 3 days are removed once at start.
