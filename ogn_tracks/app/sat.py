@@ -112,7 +112,7 @@ def area_for(la, lo):
     return best[1] if best else None
 
 
-def _sun(t, la, lo, px_per_km):
+def _sun(t, la, lo, px_per_km, h_km=2.0):
     d = datetime.fromisoformat(t.replace("Z", "+00:00"))
     doy = d.timetuple().tm_yday
     dec = math.radians(-23.44 * math.cos(2 * math.pi / 365 * (doy + 10)))
@@ -122,7 +122,37 @@ def _sun(t, la, lo, px_per_km):
     az = math.atan2(-math.sin(ha), math.tan(dec) * math.cos(phi) - math.sin(phi) * math.cos(ha))
     if el < .05:
         return None
-    return math.sin(az), -math.cos(az), min(8, 2 / math.tan(el)) * px_per_km
+    return math.sin(az), -math.cos(az), min(15, h_km / math.tan(el)) * px_per_km
+
+
+# Typical cloud heights for the shadow and the position correction: tops (above sea level) for where the satellite
+# sees them, the body above the ground for where the shadow falls. Southern Africa in summer: cumulus base 3-4 km above
+# the ground (ground about 1.3 km), tops 5-6 km; western Europe: base about 1.2 km, tops about 2.5 km.
+def _heights(la):
+    return (5.5, 3.0) if la < 0 else (2.5, 1.3)
+
+
+def _parallax(la, lo, top_km, px_per_km):
+    """Meteosat (above 0 N, 0 E) looks at the area at an angle, so a cloud appears pushed away from the point below the
+    satellite by height x tan(viewing angle). Returns the pixel shift (dx east, dy south) that puts clouds back."""
+    p, l = math.radians(la), math.radians(lo)
+    c = math.acos(max(-1, min(1, math.cos(p) * math.cos(l))))
+    if c < 1e-4:
+        return 0, 0
+    tz = math.sin(c) / max(1e-3, math.cos(c) - 6378 / 42164)      # tan of the viewing angle from the ground
+    az = math.atan2(math.sin(l) * math.cos(p), math.sin(p))       # direction from below the satellite to the area
+    d = top_km * tz * px_per_km
+    return -round(math.sin(az) * d), round(math.cos(az) * d)
+
+
+def _shift0(a, dx, dy):
+    """a moved by (dx, dy) pixels, empty (0) where nothing comes in"""
+    o = np.zeros_like(a)
+    H, W = a.shape[:2]
+    ys0, ys1, xs0, xs1 = max(0, dy), min(H, H + dy), max(0, dx), min(W, W + dx)
+    if ys1 > ys0 and xs1 > xs0:
+        o[ys0:ys1, xs0:xs1] = a[ys0 - dy:ys1 - dy, xs0 - dx:xs1 - dx]
+    return o
 
 
 def _blur(a, r):
@@ -157,6 +187,9 @@ def build_night(area, t, b, t0):
     out[..., 1] = (v * .985).astype(np.uint8)
     out[..., 2] = np.minimum(255, v + 3).astype(np.uint8)
     out[..., 3] = (A * 240).astype(np.uint8)
+    dx, dy = _parallax((la0 + la1) / 2, (lo0 + lo1) / 2, _heights((la0 + la1) / 2)[0], px_km)
+    if dx or dy:
+        out = _shift0(out, dx, dy)
     STATE["build_s"] = round(time.time() - t0, 1)
     STATE["built"] += 1
     log(f"sat: area {i} {t} (night) ready in {STATE['build_s']} s ({W}x{H})")
@@ -199,7 +232,12 @@ def build(area, t):
     del det, a2, S, L, Hs
     A = a * a * (3 - 2 * a)
     del a
-    sun = _sun(t, (la0 + la1) / 2, (lo0 + lo1) / 2, px_km)
+    cla, clo = (la0 + la1) / 2, (lo0 + lo1) / 2
+    top, body = _heights(cla)
+    dx, dy = _parallax(cla, clo, top, px_km)
+    if dx or dy:
+        A, mx = _shift0(A, dx, dy), _shift0(mx, dx, dy)
+    sun = _sun(t, cla, clo, px_km, body)
     sx, sy = (sun[0], sun[1]) if sun else (-.6, -.6)
     o = 2
     sl = A - _shift(A, -round(sx * o), -round(sy * o))      # >0: this side faces away from the sun
@@ -214,8 +252,8 @@ def build(area, t):
     del v
     # 3) soft ground shadow away from the sun
     if sun and sun[2] > 0:
-        sd = min(W * .012, sun[2])
-        sh = _shift(_blur(A * 255, max(2.0, sd * .35)) / 255, -round(sx * sd), -round(sy * sd)) * .28
+        sd = min(W * .02, sun[2])
+        sh = _shift(_blur(A * 255, max(1.5, 1.2 * px_km)) / 255, -round(sx * sd), -round(sy * sd)) * .36
         oa = ca + sh * (1 - ca)
         for k in range(3):
             out[..., k] = np.where(oa > 0, out[..., k] * ca / np.maximum(oa, 1e-6), 0)
