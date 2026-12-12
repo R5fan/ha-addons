@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.44"
+VERSION = "0.9.45"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -364,10 +364,14 @@ def handle(line):
         ACT[dev] = typ
 
 
+REGION_GEN = [0]      # goes up when the regions change (a backup taking them from the main server): reconnect with them
+
+
 def aprs_loop():
-    flt = " ".join(f"r/{la:.3f}/{lo:.3f}/{km:.0f}" for la, lo, km in OPT["regions"])
     delay = 5
     while True:
+        flt = " ".join(f"r/{la:.3f}/{lo:.3f}/{km:.0f}" for la, lo, km in OPT["regions"])
+        gen = REGION_GEN[0]
         try:
             log(f"connecting to {APRS_HOST}:{APRS_PORT} filter {flt}")
             s = socket.create_connection((APRS_HOST, APRS_PORT), timeout=60)
@@ -379,6 +383,10 @@ def aprs_loop():
             last_ka = time.time()
             s.settimeout(90)
             for raw in f:
+                if REGION_GEN[0] != gen:
+                    log("regions changed: reconnecting with the new filter")
+                    delay = 1
+                    break
                 handle(raw.decode("latin-1").rstrip("\r\n"))
                 if time.time() - last_ka > 240:
                     s.sendall(b"#keepalive\r\n")
@@ -1006,7 +1014,8 @@ class H(BaseHTTPRequestHandler):
                     pts = []
                     for d in devs:
                         pts += [[d] + list(r) for r in c.execute("SELECT t,lat,lon,alt,src FROM pts WHERE dev=? AND t>? ORDER BY t LIMIT 5000", (d, since))]
-                    return self.send(200, {"now": now, "shares": shares, "phones": phones, "pts": pts, "version": VERSION})
+                    return self.send(200, {"now": now, "shares": shares, "phones": phones, "pts": pts, "version": VERSION,
+                                           "regions": [list(r) for r in OPT["regions"]]})
                 if path == "/api/netto":
                     # netto map: air going up or down along the gliders' paths in the last hour (see netto.py)
                     if NETTO is None:
@@ -1622,6 +1631,15 @@ def sync_loop():
             d = json.loads(raw)
             if _ver(d.get("version")) > _ver(VERSION):
                 self_update(d.get("version"))
+            # the backup records the same regions as the main server (its own setting is used only until the first sync)
+            try:
+                rg = [tuple(float(v) for v in r[:3]) for r in d.get("regions") or []]
+                if rg and all(-90 <= a <= 90 and -180 <= b <= 180 and 0 < k <= 3000 for a, b, k in rg) and rg != [tuple(r) for r in OPT["regions"]]:
+                    log("backup: regions from the main server:", "; ".join(f"{a:g},{b:g},{k:g}" for a, b, k in rg))
+                    OPT["regions"] = rg
+                    REGION_GEN[0] += 1
+            except Exception as e:
+                log("backup: regions from the main server not usable:", e)
             c = pool_get()
             try:
                 names = set()

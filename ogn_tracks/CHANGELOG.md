@@ -1,3 +1,7 @@
+## 0.9.45
+
+- A backup server now records the same regions as the main server: it takes them with the trackers at every sync (every 2 minutes) and reconnects to OGN with the new filter when they change. Its own regions setting is only used until the first sync.
+
 ## 0.9.44
 
 - Cloud tiles of archived pictures are kept on disk next to the picture (a .t folder) once cut: replaying a day a second time, or by someone else, needs neither the picture nor any cutting (0 ms instead of 0.5-2.5 s a tile). The folder goes with the picture after two days, or when the picture is made again.
