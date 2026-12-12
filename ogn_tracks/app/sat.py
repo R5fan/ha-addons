@@ -323,7 +323,7 @@ def build(area, t):
         # twice as far (at most 3 km), a little darker. Long morning and evening shadows keep their real length.
         real = sun[2] / px_km
         sd = min(W * .02, max(real, min(3.0, max(1.5, 2 * real))) * px_km)
-        dark = .45 - .09 * min(1.0, max(0.0, (real - 2) / 4))
+        dark = .6 - .12 * min(1.0, max(0.0, (real - 2) / 4))
         sh = _shift(_blur(A * 255, max(1.5, 1.2 * px_km)) / 255, -round(sx * sd), -round(sy * sd)) * dark
         oa = ca + sh * (1 - ca)
         for k in range(3):
