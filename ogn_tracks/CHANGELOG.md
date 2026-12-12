@@ -1,3 +1,8 @@
+## 0.9.49
+
+- Himawari (New Zealand clouds): the list of NASA GIBS pictures is fetched past any cache, and the newest time is also read from the end of the listed range, so the server no longer sits on a picture half an hour older than GIBS has.
+- /api/status shows which Meteosat and Himawari pictures the server last saw, and any error getting the list.
+
 ## 0.9.48
 
 - Satellite pictures (and their cut tiles) of 12 December 2026 are kept until the end of December instead of two days: a good test day. Tracks are kept for retention_days as before (30 by default).

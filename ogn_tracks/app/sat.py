@@ -111,14 +111,24 @@ def latest_him():
     if time.time() - HSTATE["checked"] > 300:
         HSTATE["checked"] = time.time()
         try:
-            req = urllib.request.Request(GIBS_CAPS, headers={"User-Agent": "glidar-ogn-tracks"})
+            # a changing parameter, so no cache along the way hands out an old list (the server stayed on a picture
+            # half an hour older than what GIBS listed)
+            req = urllib.request.Request(GIBS_CAPS + "&_=" + str(int(time.time() // 300)), headers={"User-Agent": "glidar-ogn-tracks", "Cache-Control": "no-cache"})
             with urllib.request.urlopen(req, timeout=90) as r:
                 x = r.read()
             i = x.find(b"<Name>Himawari_AHI_Band3_Red_Visible_1km</Name>")
-            m = re.search(rb'<Dimension name="time"[^>]*default="([^"]+)"', x[i:i + 20000]) if i >= 0 else None
+            m = re.search(rb'<Dimension name="time"([^>]*)>([^<]*)</Dimension>', x[i:i + 40000]) if i >= 0 else None
             if m:
-                HSTATE["latest"] = norm_time(m.group(1).decode())
+                d = re.search(rb'default="([^"]+)"', m.group(1))
+                # the default, or the end of the last listed range if that is newer
+                ends = re.findall(rb'/?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)/PT10M', m.group(2))
+                cands = [norm_time(v.decode()) for v in ([d.group(1)] if d else []) + ends[-1:]]
+                cands = [c for c in cands if c]
+                if cands:
+                    HSTATE["latest"] = max(cands)
                 HSTATE["error"] = None
+            else:
+                HSTATE["error"] = "Himawari layer not found in the GIBS list"
         except Exception as e:
             HSTATE["error"] = str(e)
     return HSTATE["latest"]

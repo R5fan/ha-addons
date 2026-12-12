@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.48"
+VERSION = "0.9.49"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -927,7 +927,8 @@ class H(BaseHTTPRequestHandler):
                     return self.send(200, dict(STATE, ok=True, version=VERSION, now=now, role="backup" if OPT.get("primary_url") else "main", backup_url=OPT.get("backup_url") or None, sync=SYNC if OPT.get("primary_url") else None, auto_update=UPD["msg"] if OPT.get("primary_url") else None,
                                                regions=[list(r) for r in OPT["regions"]],
                                                aircraft_24h=n_ac, points_24h=n_pts, fds=fd_count(), rss_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024),
-                                               db_mb=round(os.path.getsize(DB) / 1e6, 1) if os.path.exists(DB) else 0))
+                                               db_mb=round(os.path.getsize(DB) / 1e6, 1) if os.path.exists(DB) else 0,
+                                               sat_src={"meteosat": SAT.STATE.get("latest"), "meteosat_error": SAT.STATE.get("error"), "himawari": SAT.HSTATE.get("latest"), "himawari_error": SAT.HSTATE.get("error"), "himawari_checked": int(SAT.HSTATE.get("checked") or 0)} if SAT else None))
                 if path == "/api/selfupdate":
                     # on demand (admin key): this backup checks the add-on store now and updates itself if there is a newer Glidar
                     if not OPT.get("admin_key") or q.get("key", [""])[0] != OPT.get("admin_key"):
