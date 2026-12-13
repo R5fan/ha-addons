@@ -138,7 +138,7 @@ def compute(c, t_end, near, ddir, skip=()):
         by.setdefault(dev, []).append((t / 1000, la / 1e5, lo / 1e5, al))
     K = math.cos(math.radians(near[0]))
     S, AGLS, used = [], [], set()
-    for dev, L in by.items():
+    for di, (dev, L) in enumerate(by.items()):
         p = np.array(L, float)
         if len(p) < 20:
             continue
@@ -186,7 +186,7 @@ def compute(c, t_end, near, ddir, skip=()):
             AGLS.append(hg); used.add(dev)
             S.append((tc, xi[1], yi[1], (ai[1] - ai[0]) / 30, (xi[2] - xi[0]) / 30 * 3600, (yi[2] - yi[0]) / 30 * 3600,
                       circ, hg, pol[0], pol[1], pol[2],
-                      (xi[3] - xi[0]) * 360, (yi[3] - yi[0]) * 360, (xi[2] - xi[4]) * 360, (yi[2] - yi[4]) * 360))  # km/h at the start and the end
+                      (xi[3] - xi[0]) * 360, (yi[3] - yi[0]) * 360, (xi[2] - xi[4]) * 360, (yi[2] - yi[4]) * 360, di))  # km/h at the start and the end; glider
     if len(S) < 50:
         return {"t": t_end, "n": 0}
     S = np.array(S, float)
@@ -223,6 +223,7 @@ def compute(c, t_end, near, ddir, skip=()):
     wt = (1 - 0.5 * age / (WIN / 60000)) * np.where(cs, 0.3, 1.0)
     ix = ((S[:, 1] - x0) / cell).astype(int)
     iy = (H - 1 - ((S[:, 2] - y0) / cell)).astype(int)     # row 0 = north
+    hexes = hex_cells(S, net, cs, age)
     sw = np.zeros((H, W)); sv = np.zeros((H, W))
     np.add.at(sw, (iy, ix), wt)
     np.add.at(sv, (iy, ix), wt * net)
@@ -238,8 +239,42 @@ def compute(c, t_end, near, ddir, skip=()):
     la_s, la_n = near[0] + y0 / 111.2, near[0] + (y0 + H * cell) / 111.2
     lo_w, lo_e = near[1] + x0 / (111.2 * K), near[1] + (x0 + W * cell) / (111.2 * K)
     return {"t": t_end, "n": len(used), "b": [round(float(v), 5) for v in (la_s, lo_w, la_n, lo_e)],
-            "wind": [int(round(math.hypot(wx, wy))), int(round((math.degrees(math.atan2(wx, wy)) + 360) % 360))], "agl": int(round(lim)),
+            "wind": [int(round(math.hypot(wx, wy))), int(round((math.degrees(math.atan2(wx, wy)) + 360) % 360))], "agl": int(round(lim)), "hex": {"r": HEXR, "near": [round(near[0], 5), round(near[1], 5)], "k": round(K, 6), "c": hexes},
             "img": "data:image/png;base64," + base64.b64encode(bio.getvalue()).decode()}
+
+
+HEXR = 1.7   # km, hexagon centre to corner (pointy top)
+
+
+def hex_cells(S, net, cs, age):
+    # the netto per hexagon of about 3 km, straight from the measurements: weighted mean (newer and straight flight count more),
+    # how many gliders and samples measured it, and how old the newest measurement is. [q, r, netto, gliders, samples, age min]
+    x, y = S[:, 1], S[:, 2]
+    q = (math.sqrt(3) / 3 * x - y / 3) / HEXR
+    r = (2 / 3 * y) / HEXR
+    # round axial coordinates to the nearest hexagon (cube rounding)
+    cx, cz = q, r
+    cy = -cx - cz
+    rx, ry, rz = np.round(cx), np.round(cy), np.round(cz)
+    dx, dy, dz = np.abs(rx - cx), np.abs(ry - cy), np.abs(rz - cz)
+    fx = (dx > dy) & (dx > dz)
+    fz = ~fx & (dz >= dy)
+    rx = np.where(fx, -ry - rz, rx)
+    rz = np.where(fz, -rx - ry, rz)
+    wt = (1 - 0.5 * age / (WIN / 60000)) * np.where(cs, 0.3, 1.0)
+    cells = {}
+    for k in range(len(S)):
+        key = (int(rx[k]), int(rz[k]))
+        c = cells.get(key)
+        if c is None:
+            c = cells[key] = [0.0, 0.0, set(), 0, 1e9]
+        c[0] += wt[k]; c[1] += wt[k] * net[k]; c[2].add(int(S[k, 15])); c[3] += 1; c[4] = min(c[4], age[k])
+    out = []
+    for (hq, hr), (w, v, g, n, a) in cells.items():
+        if n < 4 or w <= 0:
+            continue
+        out.append([hq, hr, round(float(v / w), 1), len(g), n, int(round(float(a)))])
+    return out
 
 
 def netto_map(c, t_end, near, ddir, skip=()):

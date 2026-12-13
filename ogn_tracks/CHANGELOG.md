@@ -1,3 +1,7 @@
+## 0.9.54
+
+- Netto map: also sent per hexagon of about 3 km (netto, number of gliders and measurements, age of the newest), for Glidar's hexagon look.
+
 ## 0.9.53
 
 - Trackers page: phone messages that reach the server but cannot be used (wrong key, no identifier, no position, wrong address) are listed with the reason, so a phone that does not show up can be diagnosed.
