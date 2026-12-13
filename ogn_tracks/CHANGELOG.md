@@ -1,3 +1,7 @@
+## 0.9.55
+
+- OGN connection watchdog: when the APRS connection stays open but brings no positions for 10 minutes, the server reconnects instead of waiting (gliders could otherwise turn "lost" until a restart).
+
 ## 0.9.54
 
 - Netto map: also sent per hexagon of about 3 km (netto, number of gliders and measurements, age of the newest), for Glidar's hexagon look.

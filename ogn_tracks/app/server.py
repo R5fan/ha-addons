@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.54"
+VERSION = "0.9.55"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -371,6 +371,9 @@ def handle(line):
 REGION_GEN = [0]      # goes up when the regions change (a backup taking them from the main server): reconnect with them
 
 
+STALE_S = 600   # seconds without a single position before the APRS connection counts as stale
+
+
 def aprs_loop():
     delay = 5
     while True:
@@ -384,7 +387,7 @@ def aprs_loop():
             STATE["connected"], STATE["since"] = True, int(time.time() * 1000)
             delay = 5
             f = s.makefile("rb")
-            last_ka = time.time()
+            last_ka = t_conn = time.time()
             s.settimeout(90)
             for raw in f:
                 if REGION_GEN[0] != gen:
@@ -392,6 +395,14 @@ def aprs_loop():
                     delay = 1
                     break
                 handle(raw.decode("latin-1").rstrip("\r\n"))
+                # a connection that only brings the server's own keepalive lines and no positions has gone stale on the
+                # OGN side (seen: an hour without positions while connected); start over, possibly on another APRS server
+                lp = (STATE["last_rx"] or 0) / 1000
+                if time.time() - max(lp, t_conn) > STALE_S:
+                    log(f"no positions for {STALE_S // 60} min while connected: reconnecting")
+                    STATE["stale_reconnects"] = STATE.get("stale_reconnects", 0) + 1
+                    delay = 1
+                    break
                 if time.time() - last_ka > 240:
                     s.sendall(b"#keepalive\r\n")
                     last_ka = time.time()
