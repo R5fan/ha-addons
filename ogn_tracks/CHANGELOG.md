@@ -1,3 +1,7 @@
+## 0.9.53
+
+- Trackers page: phone messages that reach the server but cannot be used (wrong key, no identifier, no position, wrong address) are listed with the reason, so a phone that does not show up can be diagnosed.
+
 ## 0.9.52
 
 - Free distance list (/api/flown) also gives each glider's name (competition id or registration) where the owner allows it in the OGN database, and leaves out tow planes and other non-gliders. Used for the day summary in Glidar's traffic list.

@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.52"
+VERSION = "0.9.53"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -551,7 +551,7 @@ button{font:inherit;font-weight:600;padding:.35em .8em;border-radius:8px;border:
 <h2 data-t>Add a satellite tracker</h2><div class=card><p class=m style="margin-top:0" data-t>Garmin MapShare link (e.g. https://share.garmin.com/PilotName) or SPOT XML feed ID. The pilot doesn't need Glidar; the server checks the tracker by itself from now on.</p>
 <div class=gl><input class=w id=nl data-ph="MapShare link or SPOT feed ID"><input id=np data-ph="Password (if any)"><input id=nr data-ph="Glider registration"><button class=pr id=add data-t>Add</button></div></div>
 <h2><span data-t>Satellite trackers</span> <span class=m id=cnt></span></h2><div id=sh></div>
-<h2 data-t>Phones</h2><p class=m data-t>Phones appear here by themselves once Traccar Client sends a position. The device identifier decides the glider.</p><div id=ph></div>
+<h2 data-t>Phones</h2><p class=m data-t>Phones appear here by themselves once Traccar Client sends a position. The device identifier decides the glider.</p><div id=ph></div><div id=rj></div>
 <script>
 const TR={
 nl:{"position from":"positie van","catching up":"loopt achter","same position again (no new GPS fix)":"zelfde positie opnieuw (geen nieuwe GPS-fix)","too far from the glider's previous position":"te ver van de vorige positie van het zweefvliegtuig","OGN has the glider then":"OGN had het zweefvliegtuig toen","Last contact":"Laatste contact","received":"ontvangen","kept":"bewaard","not GPS accuracy":"geen GPS-nauwkeurigheid","time off (phone clock?)":"tijd klopt niet (klok telefoon?)","outside the recorded areas":"buiten de opgenomen gebieden","no usable position":"geen bruikbare positie","Sign in":"Inloggen","This page is protected. Enter the admin key set in the add-on.":"Deze pagina is beveiligd. Vul de beheerderssleutel in die in de add-on is ingesteld.","Remember on this device":"Onthouden op dit toestel","Signed in.":"Ingelogd.","Forget the saved key":"Opgeslagen sleutel vergeten","Wrong admin key":"Verkeerde beheerderssleutel","Admin key needed":"Beheerderssleutel nodig","Trackers":"Trackers","Satellite trackers (Garmin inReach, SPOT) and phones that send positions to this track server. Everyone on Glidar sees them wherever OGN has nothing newer.":"Satelliettrackers (Garmin inReach, SPOT) en telefoons die posities naar deze trackserver sturen. Iedereen op Glidar ziet ze waar OGN niets recenters heeft.","Server status":"Serverstatus","Phone setup guide":"Handleiding telefoon","Add a satellite tracker":"Satelliettracker toevoegen","Garmin MapShare link (e.g. https://share.garmin.com/PilotName) or SPOT XML feed ID. The pilot doesn't need Glidar; the server checks the tracker by itself from now on.":"Garmin MapShare-link (bv. https://share.garmin.com/PilootNaam) of SPOT XML-feed-ID. De piloot heeft Glidar niet nodig; de server controleert de tracker voortaan zelf.","MapShare link or SPOT feed ID":"MapShare-link of SPOT-feed-ID","Password (if any)":"Wachtwoord (indien nodig)","Glider registration":"Registratie zweefvliegtuig","Add":"Toevoegen","Satellite trackers":"Satelliettrackers","Phones":"Telefoons","Phones appear here by themselves once Traccar Client sends a position. The device identifier decides the glider.":"Telefoons verschijnen hier vanzelf zodra Traccar Client een positie stuurt. Het apparaat-ID bepaalt het zweefvliegtuig.","of max":"van max.","added":"toegevoegd","Remove":"Verwijderen","Last position":"Laatste positie","checked":"gecontroleerd","Glider":"Zweefvliegtuig","Registration":"Registratie","Save":"Opslaan","joined to the OGN track of":"gekoppeld aan het OGN-spoor van","shown as":"getoond als","(not in the OGN database)":"(niet in de OGN-database)","shown on its own under its name":"apart getoond onder zijn naam","No satellite trackers yet.":"Nog geen satelliettrackers.","its own track":"eigen spoor","positions":"posities","last":"laatst","Forget":"Vergeten","No phones yet.":"Nog geen telefoons.","never":"nooit","just now":"zonet","min ago":"min geleden","h ago":"u geleden","days ago":"dagen geleden","Removed":"Verwijderd","Saved":"Opgeslagen","Joined to the glider's OGN track":"Gekoppeld aan het OGN-spoor van het zweefvliegtuig","Added":"Toegevoegd","positions from the last 24 h":"posities van de laatste 24 u","Admin key":"Beheerderssleutel","Remove {x}? Its positions stay in the stored tracks.":"{x} verwijderen? De posities blijven in de opgeslagen sporen.","Forget this phone? Its positions stay; it reappears if it sends again.":"Deze telefoon vergeten? De posities blijven; hij verschijnt opnieuw als hij weer stuurt.","feed":"feed"},
@@ -572,6 +572,7 @@ async function load(){try{const j=await api('/api/admin');$('cnt').textContent='
   <div class=m style="margin:.4em 0">${t('Last position')}: <b>${ago(s.last_t)}</b>${s.last?` (${s.last[1].toFixed(4)}, ${s.last[2].toFixed(4)}${s.last[3]>0?', '+Math.round(s.last[3])+' m':''})`:''} · ${t('checked')} ${ago(s.last_poll)} ${s.err?`<span class=err>· ${esc(s.err)}</span>`:'<span class=ok>· OK</span>'}</div>
   <div class=gl><span class=m>${t('Glider')}:</span><input data-reg="${esc(s.name)}" value="${esc(s.reg||'')}" placeholder="${t('Registration')}"><button data-save="${esc(s.name)}">${t('Save')}</button><span class=m>${s.joined?t('joined to the OGN track of')+' <b>'+esc(s.glider)+'</b>':s.reg?t('shown as')+' '+esc(s.reg)+' '+t('(not in the OGN database)'):t('shown on its own under its name')}</span></div></div>`).join(''):'<p class=m>'+t('No satellite trackers yet.')+'</p>';
  $('ph').innerHTML=j.phones.length?j.phones.map(p=>`<div class=card><div class=row><div><span class=nm>${esc(p.label)}</span><span class="k ph">${t('Phones').replace(/s$/,'')}</span><div class=m>${p.glider?t('joined to the OGN track of')+' <b>'+esc(p.glider)+'</b>':t('its own track')} · ${p.n} ${t('positions')} · ${t('last')} ${ago(p.last_t)}</div>${p.seen?`<div class=m>${t('Last contact')}: ${ago(p.seen.t)}${p.seen.pt&&p.seen.t-p.seen.pt>120000?` · <span class=err>${t('position from')} ${ago(p.seen.pt)} (${t('catching up')})</span>`:''} · ${p.seen.got} ${t('received')}, ${p.seen.kept} ${t('kept')}${Object.keys(p.seen.why||{}).length?` <span class=err>· ${Object.entries(p.seen.why).map(([r,v])=>v+'× '+esc(t(r.replace(/ \\(\\d+ m\\)/,''))+(r.match(/\\((\\d+ m)\\)/)?' ('+r.match(/\\((\\d+ m)\\)/)[1]+')':''))).join(', ')}</span>`:''}</div>`:''}</div><button class=dg data-rp="${esc(p.id)}">${t('Forget')}</button></div></div>`).join(''):'<p class=m>'+t('No phones yet.')+'</p>';
+ $('rj').innerHTML=(j.rejected||[]).length?'<h2>'+t('Refused phone messages')+'</h2><p class=m>'+t('Messages that reached the server but could not be used, newest first. Check the settings in Traccar Client against the phone setup guide.')+'</p>'+j.rejected.map(r=>`<div class=card><div class=row><div><span class=nm>${esc(r.id||t('(no identifier)'))}</span><div class="m err">${esc(t(r.why))}${r.n>1?' · '+r.n+'×':''} · ${ago(r.t)}</div></div></div></div>`).join(''):'';
  for(const b of document.querySelectorAll('[data-rm]'))b.onclick=async()=>{if(!confirm(t('Remove {x}? Its positions stay in the stored tracks.',b.dataset.rm)))return;try{await api('/api/mapshare',{share:b.dataset.rm,remove:true,admin:true});say(t('Removed'));load()}catch(e){say(e.message,1)}};
  for(const b of document.querySelectorAll('[data-save]'))b.onclick=async()=>{const v=document.querySelector(`[data-reg="${CSS.escape(b.dataset.save)}"]`).value;try{const r=await api('/api/admin',{action:'reg',name:b.dataset.save,reg:v});say(r.joined?t("Joined to the glider's OGN track"):t('Saved'));load()}catch(e){say(e.message,1)}};
  for(const b of document.querySelectorAll('[data-rp]'))b.onclick=async()=>{if(!confirm(t('Forget this phone? Its positions stay; it reappears if it sends again.')))return;try{await api('/api/admin',{action:'remove_phone',id:b.dataset.rp});load()}catch(e){say(e.message,1)}};
@@ -848,6 +849,7 @@ class H(BaseHTTPRequestHandler):
         try:
             n, dev = phone_ingest(q, body)
         except ValueError as e:
+            phone_reject(q, body, str(e))
             return self.send(400, {"error": str(e)})
         return self.send(200, {"ok": True, "stored": n, "dev": dev})
 
@@ -870,6 +872,10 @@ class H(BaseHTTPRequestHandler):
                 n = int(self.headers.get("Content-Length") or 0)
                 return self.admin_post(json.loads(self.rfile.read(min(n, 4096)) or b"{}"))
             if path != "/api/mapshare":
+                # something that looks like Traccar Client sent to a wrong address: note it for the admin page
+                qq = parse_qs(u.query)
+                if "lat" in qq or "latitude" in qq or "id" in qq:
+                    phone_reject(qq, b"", "wrong server address", u.path)
                 return self.send(404, {"error": "not found"})
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(min(n, 4096)) or b"{}")
@@ -1002,7 +1008,7 @@ class H(BaseHTTPRequestHandler):
                     for k, s_ in PHONE_SEEN.items():
                         if k not in known:
                             ph.append({"id": k, "label": s_["label"], "dev": s_["dev"], "glider": "", "first": s_["t"], "last_t": None, "n": 0, "seen": s_})
-                    return self.send(200, {"now": now, "shares": sh, "phones": ph, "max": int(OPT.get("mapshare_max", 50)),
+                    return self.send(200, {"now": now, "shares": sh, "phones": ph, "rejected": sorted(PHONE_REJ, key=lambda r: -r["t"]), "max": int(OPT.get("mapshare_max", 50)),
                                            "key": bool(OPT.get("admin_key"))})
                 if path == "/api/wind":
                     try:
@@ -2248,6 +2254,28 @@ def phone_pair(ident, dev, rows):
     reg = (DDB.get(best) or ("",))[0] or best
     log(f"phone '{ident.strip()[:40]}' flies with {reg}: its positions now join that glider's track")
     return best
+
+
+PHONE_REJ = []    # phone requests that could not be used (last 30): why, and the identifier if there was one, for the admin page
+
+
+def phone_reject(q, body, why, path=None):
+    ident = (q.get("id") or q.get("deviceid") or q.get("device_id") or [""])[0]
+    if not ident and body:
+        try:
+            j = json.loads(body)
+            ident = (j.get("device_id") or j.get("id") or "") if isinstance(j, dict) else ""
+        except ValueError:
+            pass
+    now = int(time.time() * 1000)
+    ident = str(ident or "")[:40]
+    why = why + (f" (sent to {path})" if path else "")
+    for r in PHONE_REJ:
+        if r["id"] == ident and r["why"] == why:
+            r["t"] = now; r["n"] += 1
+            return
+    PHONE_REJ.append({"id": ident, "why": why, "t": now, "n": 1})
+    del PHONE_REJ[:-30]
 
 
 PHONE_SEEN = {}   # identifier -> last contact: time, received, stored, reasons (also when nothing could be stored)
