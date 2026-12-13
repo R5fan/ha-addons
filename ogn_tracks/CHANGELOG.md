@@ -2,6 +2,9 @@
 
 - Wind: Open-Meteo is asked once every 3 hours per area instead of every hour (each answer holds yesterday to tomorrow, hour by hour). Hourly calls for several areas ran past Open-Meteo's daily limit, so New Zealand got no wind. When Open-Meteo refuses, the last data it gave keeps being used.
 
+## 0.9.52
+- Free distance list (/api/flown) also gives each glider's name (competition id or registration) where the owner allows it in the OGN database, and leaves out tow planes and other non-gliders. Used for the day summary in Glidar's traffic list.
+
 ## 0.9.50
 
 - ADS-B: aircraft that OGN's device database lists as something other than a glider (plane, ultralight, helicopter, drone) are no longer picked up, even when their transponder sends the glider category. An ultralight tow plane in New Zealand showed up as a glider.

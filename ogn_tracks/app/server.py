@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.51"
+VERSION = "0.9.52"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -1102,7 +1102,14 @@ class H(BaseHTTPRequestHandler):
                         hit = (now, flown_since(c, since))
                         FLOWN.clear()
                         FLOWN[key] = hit
-                    return self.send(200, {"now": now, "since": since, "km": hit[1], "dur": {k: DUR[k] for k in hit[1] if k in DUR}})
+                    # names (competition id, else registration) only for aircraft whose owners allow it in the OGN database; no tow planes
+                    km_ = {k: v for k, v in hit[1].items() if k not in NONGL}
+                    nm_ = {}
+                    for k in km_:
+                        d = DDB.get(k)
+                        if d and d[3]:
+                            nm_[k] = d[1] or d[0]
+                    return self.send(200, {"now": now, "since": since, "km": km_, "dur": {k: DUR[k] for k in km_ if k in DUR}, "n": nm_})
                 if path == "/api/recent":
                     age = qint(q, "age", 1800) * 1000
                     out = {}
