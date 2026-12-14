@@ -1,3 +1,7 @@
+## 0.9.56
+
+- ADS-B: a single failed poll is no longer written to the log; only three or more in a row, plus a note when it works again
+
 ## 0.9.55
 
 - OGN connection watchdog: when the APRS connection stays open but brings no positions for 10 minutes, the server reconnects instead of waiting (gliders could otherwise turn "lost" until a restart).

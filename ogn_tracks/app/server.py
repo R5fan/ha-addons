@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.55"
+VERSION = "0.9.56"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -2615,6 +2615,8 @@ def adsb_loop():
             STATE["adsb_points"] += n
             STATE["adsb_gliders_now"] = live
             STATE["adsb_error"] = None
+            if fails >= 3:
+                log(f"ADS-B: back after {fails} failed polls")
             fails = 0
             cut = time.time() * 1000 - 86400000
             for k in [k for k, v in ADSB_SEEN.items() if v < cut]:
@@ -2622,7 +2624,8 @@ def adsb_loop():
         except Exception as e:
             fails += 1
             STATE["adsb_error"] = str(e)[:200]
-            if fails in (1, 10) or fails % 100 == 0:
+            # a single timeout now and then is normal for a free public feed: only note it once it keeps failing
+            if fails in (3, 30) or fails % 300 == 0:
                 log("ADS-B:", e)
         time.sleep(max(10, int(OPT.get("adsb_poll_s", 20))) * (1 if fails < 3 else 3))
 
