@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.56"
+VERSION = "0.9.57"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -343,6 +343,24 @@ def hav(a, b, c, d):
     return 12742 * math.asin(math.sqrt(s))
 
 
+# SeeYou Navigator positions (OGN tocall OGNAV*, received via NAVITER): only counted for now, to see who uses it
+NAVI = {}
+
+
+def nav_seen(hd, dev, t, lat, lon, alt, typ):
+    if not in_regions(lat, lon):
+        STATE["nav_outside"] = STATE.get("nav_outside", 0) + 1
+        return
+    n = NAVI.get(dev) or {"dev": dev, "n": 0, "first": t}
+    n.update(n=n["n"] + 1, t=t, lat=round(lat, 3), lon=round(lon, 3), alt=round(alt), typ=typ,
+             call=hd.split(">")[0], via=hd.split(",")[-1])
+    NAVI[dev] = n
+    STATE["nav_positions"] = STATE.get("nav_positions", 0) + 1
+    if len(NAVI) > 500:
+        for k in sorted(NAVI, key=lambda k: NAVI[k]["t"])[:100]:
+            NAVI.pop(k, None)
+
+
 def handle(line):
     STATE["lines"] += 1
     if line.startswith("#"):
@@ -353,6 +371,9 @@ def handle(line):
     dev, t, lat, lon, alt, typ, trk, spd, climb = p
     STATE["positions"] += 1
     STATE["last_rx"] = int(time.time() * 1000)
+    hd = line.split(":", 1)[0]
+    if ">OGNAV" in hd or "NAVITER" in hd.upper():
+        nav_seen(hd, dev, t, lat, lon, alt, typ)
     if typ not in OPT["aircraft_types"] or dev in NOTRACK:
         return
     if not in_regions(lat, lon):
@@ -957,6 +978,7 @@ class H(BaseHTTPRequestHandler):
                     n_ac, n_pts = c.execute("SELECT COUNT(DISTINCT dev), COUNT(*) FROM pts WHERE t>?", (day0,)).fetchone()
                     return self.send(200, dict(STATE, ok=True, version=VERSION, now=now, role="backup" if OPT.get("primary_url") else "main", backup_url=OPT.get("backup_url") or None, sync=SYNC if OPT.get("primary_url") else None, auto_update=UPD["msg"] if OPT.get("primary_url") else None,
                                                regions=[list(r) for r in OPT["regions"]],
+                                               navigator=sorted(NAVI.values(), key=lambda v: -v["t"])[:40],
                                                aircraft_24h=n_ac, points_24h=n_pts, fds=fd_count(), rss_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024),
                                                db_mb=round(os.path.getsize(DB) / 1e6, 1) if os.path.exists(DB) else 0,
                                                sat_src={"meteosat": SAT.STATE.get("latest"), "meteosat_error": SAT.STATE.get("error"), "himawari": SAT.HSTATE.get("latest"), "himawari_error": SAT.HSTATE.get("error"), "himawari_checked": int(SAT.HSTATE.get("checked") or 0)} if SAT else None))
