@@ -365,6 +365,9 @@ def handle(line):
     STATE["lines"] += 1
     if line.startswith("#"):
         return
+    hd0 = line.split(":", 1)[0]
+    if ">OGNAV" in hd0 or "NAVITER" in hd0.upper():
+        STATE["nav_lines"] = STATE.get("nav_lines", 0) + 1   # every Navigator packet, worldwide, even ones parse() can't read
     p = parse(line)
     if not p:
         return

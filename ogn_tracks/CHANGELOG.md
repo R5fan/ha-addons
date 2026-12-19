@@ -1,6 +1,6 @@
 ## 0.9.57
 
-- Counts SeeYou Navigator positions from OGN (in your regions) and lists the devices in /api/status under "navigator", to see who flies with it
+- Counts SeeYou Navigator positions from OGN (in your regions) and lists the devices in /api/status under "navigator", to see who flies with it (nav_lines counts every Navigator packet received)
 
 ## 0.9.56
 
