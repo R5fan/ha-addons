@@ -1086,6 +1086,13 @@ class H(BaseHTTPRequestHandler):
                     t_ = time.time()
                     r = NETTO.netto_map(c, te, near, os.path.join(DATA, "dem"), skip)
                     return self.send(200, r, extra={"Server-Timing": "netto;dur=%d" % ((time.time() - t_) * 1000)})
+                if path == "/api/cloudbase":
+                    # cloud base through the day near a site, for the 3D clouds (replay included), see cloudbase_day
+                    try:
+                        near = tuple(float(x) for x in q["near"][0].split(","))[:2]
+                    except Exception:
+                        return self.send(400, {"error": "near=lat,lon, from, to"})
+                    return self.send(200, cloudbase_day(c, frm, min(to, now), near, now))
                 if path == "/api/thermals":
                     try:
                         te = int(q.get("t", [now])[0])
@@ -1462,6 +1469,62 @@ def _climbs(s, mindur=60, mingain=80):
 
 
 LTH_CACHE = {}   # (end minute) -> live thermals
+CB_CACHE = {}    # (from, near) -> (computed at, result)
+
+
+def cloudbase_day(c, frm, to, near, now):
+    """Cloud base every 10 minutes between frm and to, within 250 km of near: the 60th percentile of the tops of good climbs
+    (>= 0.8 m/s, not launches) in a window around each time, plus 120 m. Later climbs correct earlier estimates, so a past
+    day reads steadily; gaps are bridged and the curve is smoothed so it never jumps. Today is recomputed every 5 minutes."""
+    key = (frm, round(near[0], 1), round(near[1], 1))
+    hit = CB_CACHE.get(key)
+    if hit and (to < now - 3600000 or now - hit[0] < 300000):
+        return hit[1]
+    kc = math.cos(math.radians(near[0])); dla = 250 / 111.2; dlo = 250 / (111.2 * max(.2, kc))
+    rows = c.execute("SELECT p.dev,p.t,p.lat,p.lon,p.alt FROM pts p JOIN ac a ON a.dev=p.dev WHERE a.typ=1 AND p.t>=? AND p.t<=? AND p.lat BETWEEN ? AND ? AND p.lon BETWEEN ? AND ? ORDER BY p.dev,p.t",
+                     (frm, to, int((near[0] - dla) * 1e5), int((near[0] + dla) * 1e5), int((near[1] - dlo) * 1e5), int((near[1] + dlo) * 1e5))).fetchall()
+    by = {}
+    for dev, t, la, lo, al in rows:
+        if al <= 0:
+            continue
+        L = by.setdefault(dev, [])
+        if not L or t - L[-1][0] * 1000 >= 4000:
+            L.append((t / 1000, la / 1e5, lo / 1e5, al))
+    tops = []
+    for dev, L in by.items():
+        if len(L) < 12:
+            continue
+        g0 = min(p[3] for p in L)
+        for t0, t1, la, lo, a0, a1, r, lat_, lot_, w in _climbs(L, 40, 50):
+            if a0 - g0 >= 250 and r >= 0.8:
+                tops.append((t1, a1))
+    tops.sort()
+    step = 600; t_a = frm // 1000; t_b = to // 1000; raw = []
+    for tt in range(t_a, t_b + 1, step):
+        # mostly the hour before, plus the half hour after (so a past day uses what came later too)
+        a = sorted(al for t1, al in tops if tt - 3600 <= t1 <= tt + 1800)
+        raw.append((tt, a[int(len(a) * .6)] + 120 if len(a) >= 3 else None))
+    known = [i for i, (_, v) in enumerate(raw) if v is not None]
+    out = []
+    if known:
+        vals = [v for _, v in raw]
+        for i in range(len(vals)):
+            if vals[i] is None:
+                lo_ = max([k for k in known if k < i], default=None); hi_ = min([k for k in known if k > i], default=None)
+                if lo_ is None: vals[i] = vals[hi_]
+                elif hi_ is None: vals[i] = vals[lo_]
+                else: vals[i] = vals[lo_] + (vals[hi_] - vals[lo_]) * (i - lo_) / (hi_ - lo_)
+        # smooth: a running median over an hour, then at most 150 m change per 10 minutes either way
+        sm = [sorted(vals[max(0, i - 3):i + 4])[len(vals[max(0, i - 3):i + 4]) // 2] for i in range(len(vals))]
+        for i in range(1, len(sm)):
+            sm[i] = max(sm[i - 1] - 150, min(sm[i - 1] + 150, sm[i]))
+        out = [[raw[i][0] * 1000, int(sm[i])] for i in range(len(sm))]
+    res = {"from": frm, "to": to, "n": len(tops), "cb": out}
+    CB_CACHE[key] = (now, res)
+    if len(CB_CACHE) > 30:
+        CB_CACHE.pop(next(iter(CB_CACHE)))
+    return res
+
 
 
 def live_thermals(c, t_end, span=90 * 60000):

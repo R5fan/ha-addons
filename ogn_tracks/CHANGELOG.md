@@ -1,3 +1,6 @@
+## 0.9.58
+- New `/api/cloudbase`: cloud base through the day near a site (every 10 min, from the tops of good climbs, corrected by later climbs and smoothed), so the 3D clouds in Glidar keep a steady base in replay.
+
 ## 0.9.57
 
 - Counts SeeYou Navigator positions from OGN (in your regions) and lists the devices in /api/status under "navigator", to see who flies with it (nav_lines counts every Navigator packet received)
