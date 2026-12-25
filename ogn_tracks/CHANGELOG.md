@@ -1,3 +1,9 @@
+## 0.9.66
+- Clouds and satellite picture for the Americas, from GOES-East (NOAA) through NASA GIBS, every 10 minutes and about 40 minutes behind. Add the area to `regions` and `sat_regions` as usual, for example `-33.38,-70.58,450` for Vitacura (Santiago, Chile). Areas west of 37.5° W use GOES-East by themselves. No lightning there yet.
+- There, snow on the mountains and salt flats are no longer taken for cloud: the picture is compared with what the place looked like at the same hour on the last 8 days.
+- Himawari areas at night: the coldest cloud tops no longer show as holes in the clouds.
+- /api/status also shows which GOES-East picture the server last saw.
+
 ## 0.9.65
 - Netto map: the 60 seconds before and after circling (30 seconds around other turns) no longer count. A glider is already or still in the thermal then, and that showed up as patches of rising air at nearly every thermal.
 

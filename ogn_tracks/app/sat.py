@@ -27,6 +27,15 @@ GIBS_CAPS = "https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=W
 HIM = set()          # area indices taken from Himawari
 HIM_LON = 140.7      # Himawari-9 stands above this longitude
 HSTATE = {"latest": None, "checked": 0, "error": None}
+# The Americas come from GOES-East (GOES-19, NOAA), also through GIBS, every 10 minutes and about 40 minutes late: GeoColor
+# (colour by day, infrared clouds over the dark ground at night), sharpened by day with the red visible channel (1 km).
+# GeoColor comes about half an hour after the single channels and sometimes skips a time: until then the colour is made from
+# the last one, as for Meteosat. The snow of the Andes and the salt flats would look like cloud: see _ground().
+GOES = set()         # area indices taken from GOES-East
+GOES_LON = -75.2     # GOES-East stands above this longitude
+GSTATE = {"latest": None, "checked": 0, "error": None, "rgb": None, "rgb_checked": 0}
+HIM_VIS, HIM_IR = "Himawari_AHI_Band3_Red_Visible_1km", "Himawari_AHI_Band13_Clean_Infrared"
+GOES_RGB, GOES_VIS, GOES_IR = "GOES-East_ABI_GeoColor", "GOES-East_ABI_Band2_Red_Visible_1km", "GOES-East_ABI_Band13_Clean_Infrared"
 LAG_S = 15 * 60      # when the colour product is this far behind the visible channel, make the colour ourselves
 KM_PX = 0.5          # the 500 m channel's pixel size
 MAX_PX = 2600        # largest side fetched from EUMETSAT
@@ -77,6 +86,14 @@ def setup(areas, logger, light=False, data=None):
         if lo > 75 or lo < -150:          # beyond Meteosat's view (it stands above 0°)
             HIM.add(i)
             log(f"sat: area {i} ({la:g},{lo:g}) from Himawari-9 via NASA GIBS")
+        elif lo < -37.5:                  # the Americas: closer to GOES-East than to Meteosat
+            GOES.add(i)
+            log(f"sat: area {i} ({la:g},{lo:g}) from GOES-East via NASA GIBS")
+
+
+def sat_lon(i):
+    """longitude the satellite used for area i stands above"""
+    return HIM_LON if i in HIM else GOES_LON if i in GOES else 0
 
 
 def _get(url, tries=3, timeout=120):
@@ -106,38 +123,71 @@ def _ts(t):
     return datetime.fromisoformat(t.replace("Z", "+00:00")).timestamp()
 
 
-def latest_him():
-    """newest Himawari picture time on GIBS, checked at most every 5 minutes (the list of all their layers is large)"""
-    if time.time() - HSTATE["checked"] > 300:
-        HSTATE["checked"] = time.time()
+def _iso(ts):
+    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:00.000Z")
+
+
+def _gibs_latest(st, layers, what):
+    """newest picture time that all these GIBS layers have, checked at most every 5 minutes (the list of all their layers
+    is large)"""
+    if time.time() - st["checked"] > 300:
+        st["checked"] = time.time()
         try:
             # a changing parameter, so no cache along the way hands out an old list (the server stayed on a picture
             # half an hour older than what GIBS listed)
             req = urllib.request.Request(GIBS_CAPS + "&_=" + str(int(time.time() // 300)), headers={"User-Agent": "glidar-ogn-tracks", "Cache-Control": "no-cache"})
             with urllib.request.urlopen(req, timeout=90) as r:
                 x = r.read()
-            i = x.find(b"<Name>Himawari_AHI_Band3_Red_Visible_1km</Name>")
-            m = re.search(rb'<Dimension name="time"([^>]*)>([^<]*)</Dimension>', x[i:i + 40000]) if i >= 0 else None
-            if m:
+            newest = []
+            for layer in layers:
+                i = x.find(b"<Name>" + layer.encode() + b"</Name>")
+                m = re.search(rb'<Dimension name="time"([^>]*)>([^<]*)</Dimension>', x[i:i + 40000]) if i >= 0 else None
+                if not m:
+                    raise RuntimeError(f"{what} layer not found in the GIBS list")
                 d = re.search(rb'default="([^"]+)"', m.group(1))
                 # the default, or the end of the last listed range if that is newer
                 ends = re.findall(rb'/?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)/PT10M', m.group(2))
                 cands = [norm_time(v.decode()) for v in ([d.group(1)] if d else []) + ends[-1:]]
                 cands = [c for c in cands if c]
                 if cands:
-                    HSTATE["latest"] = max(cands)
-                HSTATE["error"] = None
-            else:
-                HSTATE["error"] = "Himawari layer not found in the GIBS list"
+                    newest.append(max(cands))
+            if len(newest) == len(layers):
+                st["latest"] = min(newest)
+            st["error"] = None
         except Exception as e:
-            HSTATE["error"] = str(e)
-    return HSTATE["latest"]
+            st["error"] = str(e)
+    return st["latest"]
+
+
+def latest_him():
+    return _gibs_latest(HSTATE, [HIM_VIS], "Himawari")
+
+
+def latest_goes():
+    """newest time of the single channels; also looks (at most every 5 minutes) up to which time GeoColor really has a
+    picture: GIBS lists its times before the pictures are there"""
+    t = _gibs_latest(GSTATE, [GOES_VIS, GOES_IR], "GOES-East")
+    if t and time.time() - GSTATE["rgb_checked"] > 300:
+        GSTATE["rgb_checked"] = time.time()
+        try:
+            for k in range(12):
+                tk = _iso(_ts(t) - k * 600)
+                if GSTATE["rgb"] and _ts(tk) <= _ts(GSTATE["rgb"]):
+                    break
+                if _gibs(GOES_RGB, "-20,-85,0,-65", 32, 32, tk).getbbox():
+                    GSTATE["rgb"] = tk
+                    break
+        except Exception as e:
+            GSTATE["error"] = str(e)
+    return t
 
 
 def latest(area=None):
-    """newest picture time for this area: Himawari's for the areas it covers, otherwise Meteosat's"""
+    """newest picture time for this area: Himawari's or GOES-East's for the areas they cover, otherwise Meteosat's"""
     if area is not None and area[0] in HIM:
         return latest_him()
+    if area is not None and area[0] in GOES:
+        return latest_goes()
     return latest_msg()
 
 
@@ -162,8 +212,12 @@ def latest_msg():
     return STATE["latest"]
 
 
-def no_colour(t):
-    """True when EUMETSAT has no true colour picture for time t yet"""
+def no_colour(t, area):
+    """True when EUMETSAT (or for the Americas GIBS) has no colour picture for time t yet"""
+    if area[0] in GOES:
+        return bool(GSTATE["rgb"]) and _ts(t) > _ts(GSTATE["rgb"])
+    if area[0] in HIM:
+        return False
     return bool(STATE["rgb"]) and _ts(t) > _ts(STATE["rgb"])
 
 
@@ -264,7 +318,8 @@ def _heights(la):
 
 
 def _parallax(la, lo, top_km, px_per_km):
-    """lo: longitude east of the point below the satellite (Meteosat stands above 0°, Himawari above 140.7° E).
+    """lo: longitude east of the point below the satellite (Meteosat stands above 0°, Himawari above
+    140.7° E, GOES-East above 75.2° W).
     Meteosat (above 0 N, 0 E) looks at the area at an angle, so a cloud appears pushed away from the point below the
     satellite by height x tan(viewing angle). Returns the pixel shift (dx east, dy south) that puts clouds back."""
     p, l = math.radians(la), math.radians(lo)
@@ -305,19 +360,31 @@ def build_night(area, t, b, t0):
     """after dark the visible channels are empty (EUMETSAT's true colour is plain white): the whole picture comes from
     the GeoColour product (infrared clouds over the night ground), the clouds alone from the 10.5 µm infrared channel"""
     i, la0, lo0, la1, lo1, W, H = area
-    if i in HIM:
+    if i in GOES:
+        # GOES-East at night: GeoColor for the whole picture, the infrared channel for the clouds
+        irg = _gibs_ir(GOES_IR, b, W, H, t)
+        photo, fake = _goes_rgb(b, W, H, t)[0] or Image.merge("RGB", (irg, irg, irg)), no_colour(t, area)
+        ir = np.asarray(irg, dtype=np.float32)
+    elif i in HIM:
         # Himawari at night: the infrared channel only (GIBS draws it grey, colder = brighter, like EUMETSAT's)
-        irg = _gibs("Himawari_AHI_Band13_Clean_Infrared", b, W, H, t)
+        irg = _gibs_ir(HIM_IR, b, W, H, t)
         photo, fake = Image.merge("RGB", (irg, irg, irg)), False
         ir = np.asarray(irg, dtype=np.float32)
     else:
-        fake = no_colour(t)       # GeoColour comes with the true colour: when that is late, the last one for the ground
+        fake = no_colour(t, area)       # GeoColour comes with the true colour: when that is late, the last one for the ground
         photo = Image.open(io.BytesIO(_get(WMS.format(l="rgb_geocolour", b=b, w=W, h=H, t=STATE["rgb"] if fake else t)))).convert("RGB")
         ir = np.asarray(Image.open(io.BytesIO(_get(WMS.format(l="ir105_hrfi", b=b, w=W, h=H, t=t)))).convert("L"), dtype=np.float32)
     px_km = H / ((la1 - la0) * 111.2)
     # colder (brighter) than the ground around it and bright enough: cloud
     det = ir - _blur(ir, max(6.0, 25 * px_km) / 2)
-    if i in HIM:
+    gr = _ground(area, t) if i in GOES else None
+    if gr:
+        # colder than this place normally is at this hour: cloud (the high Andes are always colder than the plains)
+        d = ir - np.asarray(gr[1], dtype=np.float32)
+        a = np.clip((d - 14) / 35, 0, 1)
+        A = a * a * (3 - 2 * a)
+        return _night_out(area, t, t0, photo, A, np.clip(200 + d * .5, 200, 252), px_km, fake)
+    if i in HIM or i in GOES:
         # GIBS draws the infrared on its own grey scale: take the warm ground and sea (the darker third of the picture) as
         # the base, and what is clearly colder than that as cloud
         base = float(np.percentile(ir[::4, ::4], 35))
@@ -347,7 +414,7 @@ def _night_out(area, t, t0, photo, A, v, px_km, fake):
     out[..., 1] = (v * .985).astype(np.uint8)
     out[..., 2] = np.minimum(255, v + 3).astype(np.uint8)
     out[..., 3] = (A * 240).astype(np.uint8)
-    dx, dy = _parallax((la0 + la1) / 2, (lo0 + lo1) / 2 - (HIM_LON if i in HIM else 0), _heights((la0 + la1) / 2)[0], px_km)
+    dx, dy = _parallax((la0 + la1) / 2, (lo0 + lo1) / 2 - sat_lon(i), _heights((la0 + la1) / 2)[0], px_km)
     if dx or dy:
         out = _shift0(out, dx, dy)
     STATE["build_s"] = round(time.time() - t0, 1)
@@ -356,13 +423,70 @@ def _night_out(area, t, t0, photo, A, v, px_km, fake):
     return {"photo": photo, "clouds": Image.fromarray(out, "RGBA"), "used": time.time(), "night": True, "fake": fake}
 
 
-def _gibs(layer, b, W, H, t):
-    """a Himawari picture from NASA GIBS as greyscale (no data = black). GIBS gives at most 8000 pixels a side"""
+def _gibs(layer, b, W, H, t, mode="L"):
+    """a picture from NASA GIBS as greyscale, or in colour with mode RGB (no data = black). GIBS gives at most 8000 pixels a side"""
     tt = norm_time(t)[:16] + ":00Z"
     im = Image.open(io.BytesIO(_get(GIBS.format(l=layer, b=b, w=W, h=H, t=tt)))).convert("RGBA")
     g = Image.new("RGBA", im.size, (0, 0, 0, 255))
     g.alpha_composite(im)
-    return g.convert("L")
+    return g.convert(mode)
+
+
+def _gibs_ir(layer, b, W, H, t):
+    """an infrared picture from GIBS as greyscale, colder = brighter. GIBS draws the coldest cloud tops in colours (cyan,
+    blue, green...), which as grey would be dark holes in the clouds: those become white"""
+    c = np.asarray(_gibs(layer, b, W, H, t, "RGB")).astype(np.int16)
+    g = c.mean(2)
+    g[(c.max(2) - c.min(2)) > 24] = 255
+    return Image.fromarray(g.astype(np.uint8), "L")
+
+
+def _goes_rgb(b, W, H, t):
+    """GeoColor of time t, or of the last time before it that has one (up to 2 hours); (picture or None, its time)"""
+    for k in range(13):
+        tk = _iso(_ts(t) - k * 600)
+        # earlier times: look at a small one first
+        if k and not _gibs(GOES_RGB, b, 48, 48, tk).getbbox():
+            continue
+        im = _gibs(GOES_RGB, b, W, H, tk, "RGB")
+        if im.getbbox():
+            return im, tk
+    return None, None
+
+
+GROUND = {}          # (area, hour) -> (visible, infrared) of the bare ground; the last few only
+GROUND_LOCK = threading.Lock()
+
+
+def _ground(area, t):
+    """What the area looks like without clouds at this hour: for every pixel the second darkest visible and the second
+    warmest infrared value of the last 8 days. Snow and salt flats are bright in both every day, clouds move on.
+    None when fewer than 4 days could be had."""
+    i, la0, lo0, la1, lo1, W, H = area
+    h = round(_ts(t) / 3600) * 3600
+    with GROUND_LOCK:
+        if (i, h) in GROUND:
+            return GROUND[(i, h)]
+        b = f"{la0:.4f},{lo0:.4f},{la1:.4f},{lo1:.4f}"
+        V, I = [], []
+        for k in range(1, 9):
+            tk = _iso(h - k * 86400)
+            try:
+                ir = _gibs_ir(GOES_IR, b, W, H, tk)
+                if not ir.getbbox():
+                    continue
+                v = _gibs(GOES_VIS, b, W, H, tk)
+            except Exception as e:
+                log("sat: ground picture", tk, e)
+                continue
+            I.append(np.asarray(ir))
+            V.append(np.asarray(v))
+        r = (np.partition(np.stack(V), 1, axis=0)[1], np.partition(np.stack(I), 1, axis=0)[1]) if len(V) >= 4 else None
+        if r:                                  # too few days: try again with the next picture
+            GROUND[(i, h)] = r
+            while len(GROUND) > 3:
+                GROUND.pop(next(iter(GROUND)))
+        return r
 
 
 def build(area, t):
@@ -374,10 +498,23 @@ def build(area, t):
         return build_night(area, t, b, t0)
     if him:
         # one grey visible channel: it is both the colour and the sharp channel
-        hd = _gibs("Himawari_AHI_Band3_Red_Visible_1km", b, W, H, t)
+        hd = _gibs(HIM_VIS, b, W, H, t)
         rgb, fake = Image.merge("RGB", (hd, hd, hd)), False
+    elif i in GOES:
+        hd, fake = _gibs(GOES_VIS, b, W, H, t), no_colour(t, area)
+        rgb, tc = _goes_rgb(b, W, H, t)
+        if not hd.getbbox() and rgb and tc == t:       # the visible channel is missing: make do with GeoColor
+            hd = rgb.convert("L")
+        elif not rgb:
+            rgb = Image.merge("RGB", (hd, hd, hd))
+        elif tc != t:
+            # GeoColor has much more contrast than the plain channel: bring that to the same brightness scale first
+            q = np.linspace(0, 100, 41)
+            hv = np.maximum.accumulate(np.percentile(np.asarray(hd)[::4, ::4], q) + np.arange(41) * 1e-3)
+            lut = np.interp(np.arange(256), hv, np.percentile(np.asarray(rgb, dtype=np.float32)[::4, ::4].mean(2), q))
+            rgb = fake_rgb(rgb, Image.fromarray(lut[np.asarray(hd)].astype(np.uint8), "L"))
     else:
-        fake = no_colour(t)
+        fake = no_colour(t, area)
         rgb = Image.open(io.BytesIO(_get(WMS.format(l="rgb_truecolour", b=b, w=W, h=H, t=STATE["rgb"] if fake else t)))).convert("RGB")
         hd = Image.open(io.BytesIO(_get(WMS.format(l="vis06_hrfi", b=b, w=W, h=H, t=t)))).convert("L")
         if fake:
@@ -407,12 +544,20 @@ def build(area, t):
     det = Hs - _blur(Hs, max(3.0, 5 * px_km) / 2)
     a2 = np.clip((det - 8) / 22, 0, 1) * np.clip((L - .25) / .15, 0, 1)
     a = np.where((det > 8) & (S < .4), np.maximum(a, a2), a)
+    gr = _ground(area, t) if i in GOES else None
+    if gr:
+        # only what is brighter, or bright and colder, than this place without clouds: leaves out snow and salt flats
+        gv = np.asarray(gr[0], dtype=np.float32)
+        k = min(1.6, max(.6, float(np.percentile(Hs[::4, ::4] / np.maximum(gv[::4, ::4], 8), 30))))    # the sun a little higher or lower
+        ir = np.asarray(_gibs_ir(GOES_IR, b, W, H, t), dtype=np.float32)
+        a = a * np.maximum(np.clip((Hs - gv * k - 8) / 18, 0, 1), np.clip((ir - gr[1] - 14) / 20, 0, 1))
+        del gv, ir
     del det, a2, S, L, Hs
     A = a * a * (3 - 2 * a)
     del a
     cla, clo = (la0 + la1) / 2, (lo0 + lo1) / 2
     top, body = _heights(cla)
-    dx, dy = _parallax(cla, clo - (HIM_LON if i in HIM else 0), top, px_km)
+    dx, dy = _parallax(cla, clo - sat_lon(i), top, px_km)
     if dx or dy:
         A, mx = _shift0(A, dx, dy), _shift0(mx, dx, dy)
     sun = _sun(t, cla, clo, px_km, body)
@@ -448,7 +593,7 @@ def build(area, t):
     clouds = Image.fromarray(np.clip(out, 0, 255).astype(np.uint8), "RGBA")
     STATE["build_s"] = round(time.time() - t0, 1)
     STATE["built"] += 1
-    log(f"sat: area {i} {t} ready in {STATE['build_s']} s ({W}x{H})" + (" (own colour: EUMETSAT's is late)" if fake else ""))
+    log(f"sat: area {i} {t} ready in {STATE['build_s']} s ({W}x{H})" + (" (own colour: the satellite's is late)" if fake else ""))
     return {"photo": photo, "clouds": clouds, "used": time.time(), "fake": fake}
 
 
@@ -482,7 +627,7 @@ def get(area, t):
     key = (area[0], t)
     with LOCK:
         hit = CACHE.get(key)
-        if hit and hit.get("fake") and not no_colour(t):
+        if hit and hit.get("fake") and not no_colour(t, area):
             del CACHE[key]                     # EUMETSAT's colour has arrived: make it again
             hit = None
         if hit:
@@ -530,8 +675,8 @@ def disk_save(area, t, e):
         shutil.rmtree(f + ".t", ignore_errors=True)          # tiles cut from an earlier version of this picture
         if e.get("night"):
             open(f + ".n", "w").close()
-        if area[0] in HIM:
-            open(f + ".h", "w").close()      # made from Himawari (older versions saved empty Meteosat pictures here)
+        if area[0] in HIM or area[0] in GOES:
+            open(f + ".h", "w").close()      # made from Himawari or GOES-East (older versions saved empty Meteosat pictures here)
         if e.get("fake"):
             open(f + ".f", "w").close()
         elif os.path.exists(f + ".f"):
@@ -544,9 +689,9 @@ def disk_load(area, t):
     f = _fn(area, t)
     if not f or not (os.path.exists(f + ".p.jpg") and os.path.exists(f + ".c.webp")):
         return None
-    if area[0] in HIM and not os.path.exists(f + ".h"):
-        return None                            # an empty picture from before Himawari support: make it again
-    if os.path.exists(f + ".f") and not no_colour(t):
+    if (area[0] in HIM or area[0] in GOES) and not os.path.exists(f + ".h"):
+        return None                            # an empty picture from before Himawari or GOES-East support: make it again
+    if os.path.exists(f + ".f") and not no_colour(t, area):
         return None                            # made without EUMETSAT's colour, which is there now
     try:
         p = Image.open(f + ".p.jpg")
@@ -592,8 +737,8 @@ def tile_disk_put(area, t, name, b):
 
 def on_disk(area, t):
     f = _fn(area, t)
-    return (bool(f) and os.path.exists(f + ".c.webp") and not (os.path.exists(f + ".f") and not no_colour(t))
-            and (area[0] not in HIM or os.path.exists(f + ".h")))
+    return (bool(f) and os.path.exists(f + ".c.webp") and not (os.path.exists(f + ".f") and not no_colour(t, area))
+            and ((area[0] not in HIM and area[0] not in GOES) or os.path.exists(f + ".h")))
 
 
 def disk_tidy():
@@ -834,7 +979,7 @@ def loop_archive():
                     continue
                 for tk in wanted(a, t):
                     c = CACHE.get((a[0], tk))
-                    if (c and not (c.get("fake") and not no_colour(tk))) or on_disk(a, tk):
+                    if (c and not (c.get("fake") and not no_colour(tk, a))) or on_disk(a, tk):
                         continue
                     try:
                         get(a, tk)
