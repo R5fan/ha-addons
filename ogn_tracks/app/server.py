@@ -1481,7 +1481,7 @@ def cloudbase_day(c, frm, to, near, now):
     hit = CB_CACHE.get(key)
     if hit and (to < now - 3600000 or now - hit[0] < 300000):
         return hit[1]
-    kc = math.cos(math.radians(near[0])); dla = 250 / 111.2; dlo = 250 / (111.2 * max(.2, kc))
+    kc = math.cos(math.radians(near[0])); dla = 400 / 111.2; dlo = 400 / (111.2 * max(.2, kc))
     rows = c.execute("SELECT p.dev,p.t,p.lat,p.lon,p.alt FROM pts p JOIN ac a ON a.dev=p.dev WHERE a.typ=1 AND p.t>=? AND p.t<=? AND p.lat BETWEEN ? AND ? AND p.lon BETWEEN ? AND ? ORDER BY p.dev,p.t",
                      (frm, to, int((near[0] - dla) * 1e5), int((near[0] + dla) * 1e5), int((near[1] - dlo) * 1e5), int((near[1] + dlo) * 1e5))).fetchall()
     by = {}
@@ -1491,19 +1491,21 @@ def cloudbase_day(c, frm, to, near, now):
         L = by.setdefault(dev, [])
         if not L or t - L[-1][0] * 1000 >= 4000:
             L.append((t / 1000, la / 1e5, lo / 1e5, al))
-    tops = []
+    tops = []; far_tops = []
     for dev, L in by.items():
         if len(L) < 12:
             continue
         g0 = min(p[3] for p in L)
         for t0, t1, la, lo, a0, a1, r, lat_, lot_, w in _climbs(L, 40, 50):
-            if a0 - g0 >= 250 and r >= 0.8:
-                tops.append((t1, a1))
-    tops.sort()
+            if a0 - g0 >= 250 and r >= 0.8 and _km((0, near[0], near[1]), (0, lat_, lot_)) <= 250:
+                tops.append((t1, a1, lat_, lot_))
+            elif a0 - g0 >= 250 and r >= 0.8:
+                far_tops.append((t1, a1, lat_, lot_))
+    allt = sorted(tops + far_tops); tops.sort()
     step = 600; t_a = frm // 1000; t_b = to // 1000; raw = []
     for tt in range(t_a, t_b + 1, step):
         # mostly the hour before, plus the half hour after (so a past day uses what came later too)
-        a = sorted(al for t1, al in tops if tt - 3600 <= t1 <= tt + 1800)
+        a = sorted(x[1] for x in tops if tt - 3600 <= x[0] <= tt + 1800)
         raw.append((tt, a[int(len(a) * .6)] + 120 if len(a) >= 3 else None))
     known = [i for i, (_, v) in enumerate(raw) if v is not None]
     out = []
@@ -1520,7 +1522,31 @@ def cloudbase_day(c, frm, to, near, now):
         for i in range(1, len(sm)):
             sm[i] = max(sm[i - 1] - 150, min(sm[i - 1] + 150, sm[i]))
         out = [[raw[i][0] * 1000, int(sm[i])] for i in range(len(sm))]
-    res = {"from": frm, "to": to, "n": len(tops), "cb": out}
+    # regional: cells of 0.7 degrees (about 75 km); each says how much higher or lower its base is than the area's, where
+    # enough climbs were made in it (and its neighbours count half) - the 3D view blends between cells
+    cells = []
+    if out:
+        ov = {o[0] // 1000: o[1] for o in out}; CS = 0.7; byc = {}
+        for x in allt:
+            byc.setdefault((math.floor(x[2] / CS), math.floor(x[3] / CS)), []).append(x)
+        for (ci, cj), xs in byc.items():
+            if len(xs) < 4:
+                continue
+            nb = [y for a_ in (-1, 0, 1) for b_ in (-1, 0, 1) if (a_ or b_) for y in byc.get((ci + a_, cj + b_), [])]
+            rs = []
+            for tt in range(t_a, t_b + 1, step):
+                own = [x[1] for x in xs if tt - 3600 <= x[0] <= tt + 1800]
+                if len(own) < 3:
+                    continue
+                more = [y[1] for y in nb if tt - 3600 <= y[0] <= tt + 1800]
+                v = sorted(own + own + more)          # own climbs count double
+                rs.append([tt, v[int(len(v) * .6)] + 120 - ov.get(tt, 0)])
+            if len(rs) < 2:
+                continue
+            vals = [r_[1] for r_ in rs]; sm2 = [sorted(vals[max(0, i - 3):i + 4])[len(vals[max(0, i - 3):i + 4]) // 2] for i in range(len(vals))]
+            cells.append({"la": round((ci + .5) * CS, 3), "lo": round((cj + .5) * CS, 3), "n": len(xs),
+                          "r": [[rs[i][0] * 1000, int(max(-1500, min(1500, sm2[i])))] for i in range(len(rs))]})
+    res = {"from": frm, "to": to, "n": len(tops), "cb": out, "cells": cells}
     CB_CACHE[key] = (now, res)
     if len(CB_CACHE) > 30:
         CB_CACHE.pop(next(iter(CB_CACHE)))

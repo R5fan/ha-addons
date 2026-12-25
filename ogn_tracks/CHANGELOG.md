@@ -1,3 +1,6 @@
+## 0.9.60
+- /api/cloudbase also gives regional cells (about 75 km): how much higher or lower the cloud base is in each, from the climbs made there, so the 3D clouds can follow it.
+
 ## 0.9.59
 - Live thermals: a glider's launch is no longer marked as a thermal. Climbs only count once the glider has been more than 1000 m above the ground or more than 6 km from where it took off (self-launchers circling up under engine near their field were showing as thermals).
 
