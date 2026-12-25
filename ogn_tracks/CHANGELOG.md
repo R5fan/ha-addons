@@ -1,3 +1,6 @@
+## 0.9.65
+- Netto map: the 60 seconds before and after circling (30 seconds around other turns) no longer count. A glider is already or still in the thermal then, and that showed up as patches of rising air at nearly every thermal.
+
 ## 0.9.64
 - Netto map: only straight flight counts; circling and turning are left out (circling used to count for 30 %).
 - Netto map: each glider's own sink now comes from the polar of its type (from XCSoar's table), with water ballast on strong days and corrected for the thinner air up high. An unknown type counts as an Arcus on strong days. Before, there were only three rough polars, which made the air look about 0.7 m/s too good.

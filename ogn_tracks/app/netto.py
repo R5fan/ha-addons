@@ -1,7 +1,8 @@
 """Netto map: how much the air itself went up or down along the gliders' paths in the last hour.
 
 netto = the glider's vertical speed + its own sink at its airspeed (from the polar of its type, see polars.py).
-Only straight flight counts: circling shows how well a glider climbs, not what the air does along the way. The values are spread over about 2.5 km and
+Only straight flight away from circling counts: just before and after a thermal a glider is already (or still) in its lift,
+and that made nearly every thermal show up as a patch of rising air. The values are spread over about 2.5 km and
 averaged; places nobody flew through stay empty. Wind comes from how the circling gliders drift.
 Points low over the ground (landing circuits, aerotows) and the first minutes after take-off are left out.
 """
@@ -19,6 +20,7 @@ SLOT = 120000       # a new map every 2 minutes
 CACHE, LOCK = {}, threading.Lock()
 STATS = {}
 STRAIGHT = 0.9      # straight flight: the direct line over 30 s is at least this share of the path flown
+CLEAR = (60, 30)     # s around circling and around other turns that don't count either (netto was +1 to +3 m/s there, 0 further off)
 STRONG = 2500       # m above the ground (usual working height): from here on gliders are taken to carry water
 
 # ---- ground height: Mapterhorn terrain tiles (z8, about 300 m a pixel), kept on disk ----
@@ -142,6 +144,7 @@ def compute(c, t_end, near, ddir, skip=()):
         tg = t[onground]
         kinds.append(models.get(dev))
         gap = np.diff(t)
+        first = len(S)
         for tc in np.arange(max(t[0] + 15, (t_end - WIN) / 1000), t[-1] - 15, 5.0):
             i0, i1 = np.searchsorted(t, tc - 15), np.searchsorted(t, tc + 15)
             if i0 == 0 or i1 >= len(t) or gap[i0 - 1:i1].max() > 20:
@@ -164,6 +167,14 @@ def compute(c, t_end, near, ddir, skip=()):
             S.append((tc, xi[1], yi[1], (ai[1] - ai[0]) / 30, (xi[2] - xi[0]) / 30 * 3600, (yi[2] - yi[0]) / 30 * 3600,
                       circ, hg, float(np.interp(tc, t, a)), 0, 0,   # 9 and 10 are unused
                       (xi[3] - xi[0]) * 360, (yi[3] - yi[0]) * 360, (xi[2] - xi[4]) * 360, (yi[2] - yi[4]) * 360, len(kinds) - 1))  # km/h at the start and the end; glider
+        mine = np.array(S[first:], float).reshape(-1, 16)
+        for kind, sec in ((1, CLEAR[0]), (0.5, CLEAR[1])):
+            tt = mine[mine[:, 6] == kind, 0]
+            if len(tt):
+                k = np.searchsorted(tt, mine[:, 0])
+                near_ = np.minimum(np.abs(mine[:, 0] - tt[np.clip(k - 1, 0, len(tt) - 1)]), np.abs(tt[np.clip(k, 0, len(tt) - 1)] - mine[:, 0])) < sec
+                for i in np.nonzero(near_ & (mine[:, 6] == 0))[0]:
+                    S[first + i] = S[first + i][:6] + (0.5,) + S[first + i][7:]
     if len(S) < 50:
         return {"t": t_end, "n": 0}
     S = np.array(S, float)
