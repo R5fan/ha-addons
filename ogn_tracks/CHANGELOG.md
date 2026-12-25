@@ -1,3 +1,7 @@
+## 0.9.67
+- Admin page: each satellite tracker has a Pilot field. Fill it in when someone else flies with the tracker than the name on its Garmin or SPOT page; left empty, that page's name is shown as before.
+- Admin page: "Hide the name on Glidar" shows a tracker without any pilot name.
+
 ## 0.9.66
 - Clouds and satellite picture for the Americas, from GOES-East (NOAA) through NASA GIBS, every 10 minutes and about 40 minutes behind. Add the area to `regions` and `sat_regions` as usual, for example `-33.38,-70.58,450` for Vitacura (Santiago, Chile). Areas west of 37.5° W use GOES-East by themselves. No lightning there yet.
 - There, snow on the mountains and salt flats are no longer taken for cloud: the picture is compared with what the place looked like at the same hour on the last 8 days.
