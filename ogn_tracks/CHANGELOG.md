@@ -1,3 +1,6 @@
+## 0.9.63
+- The server reports its real version again (it had said 0.9.57 since that release).
+
 ## 0.9.62
 - /api/status also gives retention_days, for the privacy note on the site.
 
