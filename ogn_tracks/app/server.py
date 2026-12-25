@@ -3,7 +3,7 @@ APRS feed in SQLite and serves them over a small HTTP API.
 
 Stdlib only, so the add-on needs nothing beyond python3.
 """
-import base64, calendar, gzip, hashlib, json, math, os, queue, re, resource, socket, sqlite3, ssl, struct, sys, threading, time, traceback, zlib
+import base64, bisect, calendar, gzip, hashlib, json, math, os, queue, re, resource, socket, sqlite3, ssl, struct, sys, threading, time, traceback, zlib
 import xml.etree.ElementTree as ET
 try:
     import numpy as np
@@ -1471,6 +1471,85 @@ def _climbs(s, mindur=60, mingain=80):
 LTH_CACHE = {}   # (end minute) -> live thermals
 REL = {}         # (dev, 5-minute slot) -> release time of the flight then (see _released)
 CB_CACHE = {}    # (from, near) -> (computed at, result)
+CBF_CACHE = {}   # (near, day or 'live') -> (fetched at, points)
+CBF_LOCK = threading.Lock()
+
+
+def cb_forecast(near, frm, to, now):
+    """Forecast cloud base from Open-Meteo on a 5 x 5 grid about 150 km apart around near: cumulus base about 125 m above the
+    ground per degree between temperature and dew point; where that is above the boundary layer (dry thermals, a blue day)
+    the top of the boundary layer instead, marked blue. Live data is fetched every 3 hours (Open-Meteo counts every grid
+    point as a call); a past day is fetched once and kept. Returns [{la, lo, r: [[t ms, base m MSL, blue 0/1], ...]}]."""
+    live = to > now - 2 * 86400000
+    key = (round(near[0], 1), round(near[1], 1), "live" if live else time.strftime("%Y-%m-%d", time.gmtime(frm / 1000)))
+    with CBF_LOCK:
+        hit = CBF_CACHE.get(key)
+    if hit and (not live or now - hit[0] < 3 * 3600000 or now - hit[2] < 1800000):
+        return hit[1]
+    kc = max(.2, math.cos(math.radians(near[0]))); d = 1.4
+    lats = [round(near[0] + (j - 2) * d, 3) for j in range(5) for i in range(5)]
+    lons = [round(near[1] + (i - 2) * d / kc, 3) for j in range(5) for i in range(5)]
+    when = "&past_days=1&forecast_days=2" if live else (
+        "&start_date=" + time.strftime("%Y-%m-%d", time.gmtime(frm / 1000 - 43200)) + "&end_date=" + time.strftime("%Y-%m-%d", time.gmtime(to / 1000)))
+    url = ("https://api.open-meteo.com/v1/forecast?latitude=" + ",".join(map(str, lats)) + "&longitude=" + ",".join(map(str, lons)) +
+           "&hourly=temperature_2m,dew_point_2m,boundary_layer_height&timezone=GMT" + when)
+    pts = []
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "ogn-track-recorder/" + VERSION + " (glidar.org)"})
+        with urllib.request.urlopen(req, timeout=40) as r:
+            js = json.load(r)
+        for o in (js if isinstance(js, list) else [js]):
+            H = o.get("hourly") or {}; el = o.get("elevation") or 0; rr = []
+            for i, ts in enumerate(H.get("time") or []):
+                T = (H.get("temperature_2m") or [None])[i]; Td = (H.get("dew_point_2m") or [None])[i]; bl = (H.get("boundary_layer_height") or [None])[i]
+                if T is None or Td is None:
+                    continue
+                lcl = 125 * max(0, T - Td); blue = 1 if bl is not None and lcl > bl + 200 else 0
+                rr.append([calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M")) * 1000, int(el + (bl if blue else lcl)), blue])
+            pts.append({"la": o.get("latitude"), "lo": o.get("longitude"), "r": rr})
+    except Exception as e:
+        log(f"cloud base forecast: Open-Meteo did not answer ({str(e)[:80]})")
+        if hit:
+            with CBF_LOCK:
+                CBF_CACHE[key] = (hit[0], hit[1], now)
+            return hit[1]
+        return []
+    with CBF_LOCK:
+        CBF_CACHE[key] = (now, pts, now)
+        if len(CBF_CACHE) > 40:
+            CBF_CACHE.pop(next(iter(CBF_CACHE)))
+    return pts
+
+
+def _fc_at(pts, t, near, km=250):
+    """Median forecast cloud base (m MSL) at time t over the forecast points within km of near, or None."""
+    v = []
+    for p in pts:
+        if _km((0, near[0], near[1]), (0, p["la"], p["lo"])) > km or not p["r"]:
+            continue
+        b = min(p["r"], key=lambda x: abs(x[0] - t))
+        if abs(b[0] - t) <= 5400000:
+            v.append(b[1])
+    v.sort()
+    return v[len(v) // 2] if v else None
+
+
+
+
+def _cb_est(tops, tt):
+    """Cloud base from climbs around tt: the 60th percentile of tops from the hour before to the half hour after, + 120 m."""
+    a = sorted(x[1] for x in tops if tt - 3600 <= x[0] <= tt + 1800)
+    return a[int(len(a) * .6)] + 120 if len(a) >= 3 else None
+
+
+def _cb_drop(tops, tt):
+    """A lower cloud base shown by capped climbs (stopped while still climbing well) in the last half hour: at least 3,
+    from at least 2 gliders. Their median + 120 m, or None. Only ever used to lower the estimate."""
+    c = [x for x in tops if x[5] and tt - 1800 <= x[0] <= tt + 600]
+    if len(c) < 3 or len({x[4] for x in c}) < 2:
+        return None
+    v = sorted(x[1] for x in c)
+    return v[len(v) // 2] + 120
 
 
 def cloudbase_day(c, frm, to, near, now):
@@ -1495,18 +1574,22 @@ def cloudbase_day(c, frm, to, near, now):
     for dev, L in by.items():
         if len(L) < 12:
             continue
-        g0 = min(p[3] for p in L)
+        g0 = min(p[3] for p in L); TS = [p[0] for p in L]
         for t0, t1, la, lo, a0, a1, r, lat_, lot_, w in _climbs(L, 40, 50):
-            if a0 - g0 >= 250 and r >= 0.8 and _km((0, near[0], near[1]), (0, lat_, lot_)) <= 250:
-                tops.append((t1, a1, lat_, lot_))
-            elif a0 - g0 >= 250 and r >= 0.8:
-                far_tops.append((t1, a1, lat_, lot_))
+            if a0 - g0 < 250 or r < 0.8:
+                continue
+            # capped: still climbing at 1 m/s or more over its last minute - the glider stopped at something (cloud base)
+            i1 = bisect.bisect_right(TS, t1) - 1; i0 = bisect.bisect_left(TS, t1 - 60)
+            cap = i1 > i0 and TS[i1] - TS[i0] >= 30 and (L[i1][3] - L[i0][3]) / (TS[i1] - TS[i0]) >= 1.0
+            x = (t1, a1, lat_, lot_, dev, cap)
+            (tops if _km((0, near[0], near[1]), (0, lat_, lot_)) <= 250 else far_tops).append(x)
     allt = sorted(tops + far_tops); tops.sort()
     step = 600; t_a = frm // 1000; t_b = to // 1000; raw = []
     for tt in range(t_a, t_b + 1, step):
         # mostly the hour before, plus the half hour after (so a past day uses what came later too)
-        a = sorted(x[1] for x in tops if tt - 3600 <= x[0] <= tt + 1800)
-        raw.append((tt, a[int(len(a) * .6)] + 120 if len(a) >= 3 else None))
+        raw.append((tt, _cb_est(tops, tt)))
+    drop = [_cb_drop(tops, tt) for tt, _ in raw]
+    fc = cb_forecast(near, frm, to, now)
     known = [i for i, (_, v) in enumerate(raw) if v is not None]
     out = []
     if known:
@@ -1519,9 +1602,24 @@ def cloudbase_day(c, frm, to, near, now):
                 else: vals[i] = vals[lo_] + (vals[hi_] - vals[lo_]) * (i - lo_) / (hi_ - lo_)
         # smooth: a running median over an hour, then at most 150 m change per 10 minutes either way
         sm = [sorted(vals[max(0, i - 3):i + 4])[len(vals[max(0, i - 3):i + 4]) // 2] for i in range(len(vals))]
+        # a drop seen in capped climbs (see _cb_est) is let through within about 10 minutes, not an hour of median
+        for i in range(len(sm)):
+            if drop[i] is not None and drop[i] < sm[i]:
+                sm[i] = drop[i]
         for i in range(1, len(sm)):
-            sm[i] = max(sm[i - 1] - 150, min(sm[i - 1] + 150, sm[i]))
+            sm[i] = max(sm[i - 1] - 700, min(sm[i - 1] + 150, sm[i]))
+        if fc:
+            for i in range(len(sm)):
+                f = _fc_at(fc, raw[i][0] * 1000, near)
+                if f is not None:
+                    sm[i] = min(sm[i], f + 400)
         out = [[raw[i][0] * 1000, int(sm[i])] for i in range(len(sm))]
+    elif fc:
+        # nobody climbed: the forecast
+        for tt in range(t_a, t_b + 1, step):
+            f = _fc_at(fc, tt * 1000, near)
+            if f is not None:
+                out.append([tt * 1000, int(f)])
     # regional: cells of 0.7 degrees (about 75 km); each says how much higher or lower its base is than the area's, where
     # enough climbs were made in it (and its neighbours count half) - the 3D view blends between cells
     cells = []
@@ -1540,13 +1638,21 @@ def cloudbase_day(c, frm, to, near, now):
                     continue
                 more = [y[1] for y in nb if tt - 3600 <= y[0] <= tt + 1800]
                 v = sorted(own + own + more)          # own climbs count double
-                rs.append([tt, v[int(len(v) * .6)] + 120 - ov.get(tt, 0)])
+                b_ = v[int(len(v) * .6)] + 120
+                dd = _cb_drop(xs, tt)
+                if dd is not None and dd < b_:
+                    b_ = dd
+                if fc:
+                    f = _fc_at(fc, tt * 1000, (( ci + .5) * CS, (cj + .5) * CS), 110)
+                    if f is not None:
+                        b_ = min(b_, f + 400)
+                rs.append([tt, b_ - ov.get(tt, 0)])
             if len(rs) < 2:
                 continue
             vals = [r_[1] for r_ in rs]; sm2 = [sorted(vals[max(0, i - 3):i + 4])[len(vals[max(0, i - 3):i + 4]) // 2] for i in range(len(vals))]
             cells.append({"la": round((ci + .5) * CS, 3), "lo": round((cj + .5) * CS, 3), "n": len(xs),
                           "r": [[rs[i][0] * 1000, int(max(-1500, min(1500, sm2[i])))] for i in range(len(rs))]})
-    res = {"from": frm, "to": to, "n": len(tops), "cb": out, "cells": cells}
+    res = {"from": frm, "to": to, "n": len(tops), "cb": out, "cells": cells, "fc": fc, "fcm": 400}
     CB_CACHE[key] = (now, res)
     if len(CB_CACHE) > 30:
         CB_CACHE.pop(next(iter(CB_CACHE)))

@@ -1,3 +1,7 @@
+## 0.9.61
+- Cloud base forecast from Open-Meteo (5 x 5 points about 150 km apart, every 3 hours): the observed cloud base is capped at the forecast + 400 m (so wave climbs don't lift the clouds), and the forecast is used where nobody climbed.
+- The cloud base drops within about 20-30 minutes when at least 3 climbs from 2 gliders stop while still climbing well, lower down.
+
 ## 0.9.60
 - /api/cloudbase also gives regional cells (about 75 km): how much higher or lower the cloud base is in each, from the climbs made there, so the 3D clouds can follow it.
 
