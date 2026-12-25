@@ -982,7 +982,7 @@ class H(BaseHTTPRequestHandler):
                     return self.send(200, dict(STATE, ok=True, version=VERSION, now=now, role="backup" if OPT.get("primary_url") else "main", backup_url=OPT.get("backup_url") or None, sync=SYNC if OPT.get("primary_url") else None, auto_update=UPD["msg"] if OPT.get("primary_url") else None,
                                                regions=[list(r) for r in OPT["regions"]],
                                                navigator=sorted(NAVI.values(), key=lambda v: -v["t"])[:40],
-                                               aircraft_24h=n_ac, points_24h=n_pts, fds=fd_count(), rss_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024),
+                                               aircraft_24h=n_ac, points_24h=n_pts, retention_days=OPT["retention_days"], fds=fd_count(), rss_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024),
                                                db_mb=round(os.path.getsize(DB) / 1e6, 1) if os.path.exists(DB) else 0,
                                                sat_src={"meteosat": SAT.STATE.get("latest"), "meteosat_error": SAT.STATE.get("error"), "himawari": SAT.HSTATE.get("latest"), "himawari_error": SAT.HSTATE.get("error"), "himawari_checked": int(SAT.HSTATE.get("checked") or 0)} if SAT else None))
                 if path == "/api/selfupdate":
