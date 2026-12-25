@@ -1,7 +1,7 @@
 """Netto map: how much the air itself went up or down along the gliders' paths in the last hour.
 
-netto = the glider's vertical speed + its own sink at its airspeed (from a polar by glider type).
-Circling counts as climb + a typical circling sink. The values are spread over about 2.5 km and
+netto = the glider's vertical speed + its own sink at its airspeed (from the polar of its type, see polars.py).
+Only straight flight counts: circling shows how well a glider climbs, not what the air does along the way. The values are spread over about 2.5 km and
 averaged; places nobody flew through stay empty. Wind comes from how the circling gliders drift.
 Points low over the ground (landing circuits, aerotows) and the first minutes after take-off are left out.
 """
@@ -10,39 +10,16 @@ import base64, io, math, os, threading, time, urllib.request
 import numpy as np
 from PIL import Image
 
+import polars
+
 CELL = 0.8          # km per pixel
 SIGMA = 2.6         # km, how far one value spreads
 WIN = 60 * 60000    # ms of track used
 SLOT = 120000       # a new map every 2 minutes
 CACHE, LOCK = {}, threading.Lock()
 STATS = {}
-
-# ---- polars: sink (m/s) by airspeed (km/h); s0 at 80 km/h, then a·dv² + b·dv ----
-# racing and open class as usually flown here, with water ballast: 160 km/h -> 1.4 and 1.15 m/s
-POL = {"open": (0.60, 1.09e-4, -0.0019), "std": (0.70, 1.25e-4, -0.00125), "club": (0.75, 2.03e-4, 0.0056)}
-OPEN = ("ash 25", "ash25", "ash 30", "ash30", "ash 31", "ash31", "nimbus", "eb 28", "eb28", "eb 29", "eb29", "quintus",
-        "21m", "asw 22", "asw22", "arcus", "jonker js1 21", "as 33", "as33", "ash 26", "ash26", "concordia", "antares 23")
-CLUB = ("ask 21", "ask21", "ask 13", "ask13", "astir", "twin", "g103", "g 103", "grob", "libelle", "ka 6", "ka6", "ka 8", "ka8",
-        "ask 23", "ask23", "pegase", "lak-12", "lak12", "puchacz", "bocian", "janus", "dg-1000", "dg1000", "dg 1000", "junior",
-        "pirat", "jantar", "standard cirrus", "std cirrus", "hornet", "ls 4", "ls4", "ls 1", "ls1", "asw 19", "asw19")
-
-
-def polar_of(model):
-    m = (model or "").lower()
-    if any(k in m for k in OPEN):
-        return POL["open"]
-    if any(k in m for k in CLUB):
-        return POL["club"]
-    return POL["std"]
-
-
-def sink(v, p):
-    s0, a, b = p
-    if v <= 80:
-        return s0 + 0.004 * (80 - v)
-    d = v - 80
-    return s0 + a * d * d + b * d
-
+STRAIGHT = 0.9      # straight flight: the direct line over 30 s is at least this share of the path flown
+STRONG = 2500       # m above the ground (usual working height): from here on gliders are taken to carry water
 
 # ---- ground height: Mapterhorn terrain tiles (z8, about 300 m a pixel), kept on disk ----
 DEMZ = 8
@@ -137,8 +114,8 @@ def compute(c, t_end, near, ddir, skip=()):
             continue
         by.setdefault(dev, []).append((t / 1000, la / 1e5, lo / 1e5, al))
     K = math.cos(math.radians(near[0]))
-    S, AGLS, used = [], [], set()
-    for di, (dev, L) in enumerate(by.items()):
+    S, AGLS, used, kinds = [], [], set(), []
+    for dev, L in by.items():
         p = np.array(L, float)
         if len(p) < 20:
             continue
@@ -163,7 +140,7 @@ def compute(c, t_end, near, ddir, skip=()):
         agl = a - g
         onground = (agl < 150) & (sp < 40)
         tg = t[onground]
-        pol = polar_of(models.get(dev))
+        kinds.append(models.get(dev))
         gap = np.diff(t)
         for tc in np.arange(max(t[0] + 15, (t_end - WIN) / 1000), t[-1] - 15, 5.0):
             i0, i1 = np.searchsorted(t, tc - 15), np.searchsorted(t, tc + 15)
@@ -181,49 +158,51 @@ def compute(c, t_end, near, ddir, skip=()):
             if v < 40 or v > 320:
                 continue
             straight = math.hypot(xi[2] - xi[0], yi[2] - yi[0])
-            circ = path > 0.3 and straight < 0.55 * path
+            circ = 1 if path > 0.3 and straight < 0.55 * path else 0 if straight >= STRAIGHT * path else 0.5     # 0.5: turning, neither
             hg = float(np.interp(tc, t, agl))
             AGLS.append(hg); used.add(dev)
             S.append((tc, xi[1], yi[1], (ai[1] - ai[0]) / 30, (xi[2] - xi[0]) / 30 * 3600, (yi[2] - yi[0]) / 30 * 3600,
-                      circ, hg, pol[0], pol[1], pol[2],
-                      (xi[3] - xi[0]) * 360, (yi[3] - yi[0]) * 360, (xi[2] - xi[4]) * 360, (yi[2] - yi[4]) * 360, di))  # km/h at the start and the end; glider
+                      circ, hg, float(np.interp(tc, t, a)), 0, 0,   # 9 and 10 are unused
+                      (xi[3] - xi[0]) * 360, (yi[3] - yi[0]) * 360, (xi[2] - xi[4]) * 360, (yi[2] - yi[4]) * 360, len(kinds) - 1))  # km/h at the start and the end; glider
     if len(S) < 50:
         return {"t": t_end, "n": 0}
     S = np.array(S, float)
     # low over the ground: landing circuits and final approaches with airbrakes. The limit follows the day:
     # 1000 m on a high day (Namibia), about 40 % of the usual working height on a low one
-    lim = min(1000.0, 0.4 * float(np.percentile(AGLS, 90)))
+    high = float(np.percentile(AGLS, 90))
+    lim = min(1000.0, 0.4 * high)
     S = S[S[:, 7] >= lim]
     if len(S) < 50:
         return {"t": t_end, "n": 0}
     cs = S[:, 6] == 1
     c_ = S[cs]
     wx, wy = (float(np.median(c_[:, 4])), float(np.median(c_[:, 5]))) if len(c_) > 20 else (0.0, 0.0)
+    S = S[S[:, 6] == 0]     # straight flight only, from here on
+    if len(S) < 50:
+        return {"t": t_end, "n": 0}
+    pol = [polars.polar_of(m, high >= STRONG) for m in kinds]
     net = np.empty(len(S))
     for k in range(len(S)):
-        if cs[k]:
-            net[k] = S[k, 3] + 0.9
-        else:
-            v = min(250.0, max(70.0, math.hypot(S[k, 4] - wx, S[k, 5] - wy)))
-            # total energy: a pull-up trades speed for height, that is not lift
-            va = math.hypot(S[k, 11] - wx, S[k, 12] - wy) / 3.6
-            vb = math.hypot(S[k, 13] - wx, S[k, 14] - wy) / 3.6
-            te = (vb * vb - va * va) / (2 * 9.81) / 20
-            net[k] = S[k, 3] + te + sink(v, (S[k, 8], S[k, 9], S[k, 10]))
+        v = min(280.0, math.hypot(S[k, 4] - wx, S[k, 5] - wy))
+        # total energy: a pull-up trades speed for height, that is not lift
+        va = math.hypot(S[k, 11] - wx, S[k, 12] - wy) / 3.6
+        vb = math.hypot(S[k, 13] - wx, S[k, 14] - wy) / 3.6
+        te = (vb * vb - va * va) / (2 * 9.81) / 20
+        net[k] = S[k, 3] + te + polars.sink(v, S[k, 8], pol[int(S[k, 15])])
     net = np.clip(net, -4, 5)
-    STATS.update(straight=np.percentile(net[~cs], [10, 50, 90]).round(2).tolist(), circ=np.percentile(net[cs], [10, 50, 90]).round(2).tolist())
+    STATS.update(straight=np.percentile(net, [10, 50, 90]).round(2).tolist())
     # grid in lat/lon
     x0, x1 = np.percentile(S[:, 1], 0.5) - 10, np.percentile(S[:, 1], 99.5) + 10
     y0, y1 = np.percentile(S[:, 2], 0.5) - 10, np.percentile(S[:, 2], 99.5) + 10
     cell = max(CELL, (x1 - x0) / 700, (y1 - y0) / 700)
     W, H = int((x1 - x0) / cell) + 1, int((y1 - y0) / cell) + 1
     keep = (S[:, 1] > x0) & (S[:, 1] < x1) & (S[:, 2] > y0) & (S[:, 2] < y1)
-    S, net, cs = S[keep], net[keep], cs[keep]
+    S, net = S[keep], net[keep]
     age = (t_end / 1000 - S[:, 0]) / 60
-    wt = (1 - 0.5 * age / (WIN / 60000)) * np.where(cs, 0.3, 1.0)
+    wt = 1 - 0.5 * age / (WIN / 60000)
     ix = ((S[:, 1] - x0) / cell).astype(int)
     iy = (H - 1 - ((S[:, 2] - y0) / cell)).astype(int)     # row 0 = north
-    hexes = hex_cells(S, net, cs, age)
+    hexes = hex_cells(S, net, age)
     sw = np.zeros((H, W)); sv = np.zeros((H, W))
     np.add.at(sw, (iy, ix), wt)
     np.add.at(sv, (iy, ix), wt * net)
@@ -246,8 +225,8 @@ def compute(c, t_end, near, ddir, skip=()):
 HEXR = 1.7   # km, hexagon centre to corner (pointy top)
 
 
-def hex_cells(S, net, cs, age):
-    # the netto per hexagon of about 3 km, straight from the measurements: weighted mean (newer and straight flight count more),
+def hex_cells(S, net, age):
+    # the netto per hexagon of about 3 km, straight from the measurements: weighted mean (newer counts more),
     # how many gliders and samples measured it, and how old the newest measurement is. [q, r, netto, gliders, samples, age min]
     x, y = S[:, 1], S[:, 2]
     q = (math.sqrt(3) / 3 * x - y / 3) / HEXR
@@ -261,7 +240,7 @@ def hex_cells(S, net, cs, age):
     fz = ~fx & (dz >= dy)
     rx = np.where(fx, -ry - rz, rx)
     rz = np.where(fz, -rx - ry, rz)
-    wt = (1 - 0.5 * age / (WIN / 60000)) * np.where(cs, 0.3, 1.0)
+    wt = 1 - 0.5 * age / (WIN / 60000)
     cells = {}
     for k in range(len(S)):
         key = (int(rx[k]), int(rz[k]))

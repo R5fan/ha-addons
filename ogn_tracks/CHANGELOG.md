@@ -1,3 +1,7 @@
+## 0.9.64
+- Netto map: only straight flight counts; circling and turning are left out (circling used to count for 30 %).
+- Netto map: each glider's own sink now comes from the polar of its type (from XCSoar's table), with water ballast on strong days and corrected for the thinner air up high. An unknown type counts as an Arcus on strong days. Before, there were only three rough polars, which made the air look about 0.7 m/s too good.
+
 ## 0.9.63
 - The server reports its real version again (it had said 0.9.57 since that release).
 
