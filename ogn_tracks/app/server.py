@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.68"
+VERSION = "0.9.69"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -2793,8 +2793,10 @@ ADSB_ALIAS = {}   # ICAO hex -> OGN dev of the glider it flies with (same aircra
 # adsb.lol answers a limited number of requests a day: 500 per internet address, more with a key (option adsb_key). So only areas
 # somebody is looking at are asked for: every minute while there are ADS-B gliders in them, else every 10 minutes. With a
 # large allowance (a feeder key, 7,200 a day) other areas are recorded too, as long as the day's requests are not used up too fast.
-ADSB_Q = {"limit": 500, "left": None, "reset": 0, "until": 0, "no": 0}    # the allowance, as adsb.lol reports it; until: no requests before then,
-                  # no: refusals in a row
+# Repeated refusals can cost us the key, so the server counts its own requests (kept over a restart) and stops before the limits.
+ADSB_Q = {"day": None, "hour": None, "until": 0, "no": 0}    # limits per day and hour as adsb.lol reports them; until: no requests before then; no: refusals in a row
+ADSB_USED = {}    # "d<day number>" / "h<hour number>" (UTC) -> requests made
+ADSB_CNT = os.path.join(DATA, "adsb_count.json")
 ADSB_ASK = {}     # region index -> [time (s) of the last request, gliders in the answer]
 VIEWED = {}       # region index -> time (s) somebody last had that area open
 ADSB_429 = {"n": 0, "logged": 0}
@@ -2816,28 +2818,55 @@ def note_view(q):
         pass
 
 
-def adsb_quota(h, now):
-    """take over the allowance from an answer's headers"""
-    def num(k):
-        m = [int(x) for x in re.findall(r"(?<![\w=])\d+", h.get(k) or "")]
-        return max(m) if m else None
-    lim, left, rst = num("x-ratelimit-limit"), num("x-ratelimit-remaining"), num("x-ratelimit-reset")
-    if lim:
-        ADSB_Q["limit"] = lim
-    if left is not None:
-        ADSB_Q["left"] = left
-    ADSB_Q["reset"] = now + rst if rst and rst <= 86400 else (now // 86400 + 1) * 86400
-    if lim or left is not None:
-        STATE["adsb_limit"], STATE["adsb_left"] = ADSB_Q["limit"], ADSB_Q["left"]
+def adsb_limits():
+    """requests allowed per day and per hour: what adsb.lol reported, else its published numbers (Dec 2026)"""
+    d = ADSB_Q["day"] or (1000 if OPT.get("adsb_key") else 500)
+    return d, ADSB_Q["hour"] or (300 if d < 5000 else d)
+
+
+def adsb_quota(h):
+    """take over the limits from an answer's headers, like "20, 20;w=30, 300;w=3600, 1000;w=86400" (w: seconds)"""
+    for n, w in re.findall(r"(\d+)\s*;\s*w=(\d+)", h.get("x-ratelimit-limit") or ""):
+        if w in ("3600", "86400") and int(n) > 0:
+            ADSB_Q["day" if w == "86400" else "hour"] = int(n)
+
+
+def adsb_left(now):
+    """requests we may still make: today, and right now (both with a margin, so the limits are never reached)"""
+    if not ADSB_USED:
+        try:
+            with open(ADSB_CNT) as f:
+                ADSB_USED.update({str(k): int(v) for k, v in json.load(f).items()})
+        except (OSError, ValueError, AttributeError):
+            pass
+    d, h = adsb_limits()
+    day = int(d * .95) - ADSB_USED.get("d%d" % (now // 86400), 0)
+    return max(0, day), max(0, min(day, int(h * .9) - ADSB_USED.get("h%d" % (now // 3600), 0)))
+
+
+def adsb_count(now):
+    kd, kh = "d%d" % (now // 86400), "h%d" % (now // 3600)
+    n = {kd: ADSB_USED.get(kd, 0) + 1, kh: ADSB_USED.get(kh, 0) + 1}
+    ADSB_USED.clear()
+    ADSB_USED.update(n)
+    try:
+        with open(ADSB_CNT + ".tmp", "w") as f:
+            json.dump(n, f)
+        os.replace(ADSB_CNT + ".tmp", ADSB_CNT)
+    except OSError:
+        pass
 
 
 def adsb_due(now):
     """indices of the areas to ask for now, those being watched first"""
-    if now < ADSB_Q["until"]:
+    lim = adsb_limits()[0]
+    today, left = adsb_left(now)
+    STATE["adsb_limit"], STATE["adsb_left"] = lim, today
+    if now < ADSB_Q["until"] or left <= 0:
         return []
-    big = ADSB_Q["limit"] >= 5000
+    big = lim >= 5000
     # ahead of an even spread over the day? then there is room for areas nobody is looking at
-    room = big and (ADSB_Q["left"] is None or ADSB_Q["left"] / ADSB_Q["limit"] > max(0, ADSB_Q["reset"] - now) / 86400)
+    room = big and today / lim > 1 - now % 86400 / 86400 - .05
     out = []
     for i, (la, lo, km) in enumerate(OPT["regions"]):
         # only where it is daytime (local solar time 6:00-20:30): nobody glides at night
@@ -2849,7 +2878,7 @@ def adsb_due(now):
         t, n = ADSB_ASK.get(i, (0, 0))
         if now - t >= ((max(10, int(OPT.get("adsb_poll_s", 30))) if big else 60) if n else 600) - 2:
             out.append((not seen, t, i))
-    return [i for _, _, i in sorted(out)]
+    return [i for _, _, i in sorted(out)][:left]
 
 
 def adsb_poll(now_ms):
@@ -2863,24 +2892,23 @@ def adsb_poll(now_ms):
         url = OPT["adsb_url"].format(lat=f"{la:.3f}", lon=f"{lo:.3f}", nm=nm)
         hd = {"User-Agent": "ogn-track-recorder/" + VERSION + " (glidar.org)"}
         if OPT.get("adsb_key"):
-            hd["x-api-key"] = OPT["adsb_key"]
+            hd["x-api-key"] = str(OPT["adsb_key"]).strip()
+        adsb_count(now_ms / 1000)
         ADSB_ASK[ri] = [now_ms / 1000, ADSB_ASK.get(ri, (0, 0))[1]]
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=hd), timeout=20) as r:
-                adsb_quota(r.headers, now_ms / 1000)
+                adsb_quota(r.headers)
                 ADSB_Q["no"] = 0
                 d = json.load(r)
         except urllib.error.HTTPError as e:
             if e.code != 429:
                 raise
             # the allowance counts for all areas together: no requests at all until adsb.lol says so
-            adsb_quota(e.headers, now_ms / 1000)
+            adsb_quota(e.headers)
             try:
                 wait = int(e.headers.get("Retry-After") or 0)
             except ValueError:
                 wait = 0
-            if ADSB_Q["left"] == 0 and not wait:
-                wait = ADSB_Q["reset"] - now_ms / 1000
             # refused again right after a pause: wait longer each time, up to an hour, whatever the answer says
             ADSB_Q["no"] += 1
             wait = max(60, min(86400, wait), min(3600, 60 * 2 ** min(6, ADSB_Q["no"] - 1)))
@@ -2895,7 +2923,7 @@ def adsb_poll(now_ms):
             ADSB_429["n"] += 1
             STATE["adsb_slowdowns"] = STATE.get("adsb_slowdowns", 0) + 1
             if time.time() - ADSB_429["logged"] > 3600:
-                log(f"ADS-B: adsb.lol refused, most likely because the day's requests are used up ({ADSB_Q['limit']} a day); asking again after "
+                log(f"ADS-B: adsb.lol refused a request (limit {adsb_limits()[0]} a day, {adsb_limits()[1]} an hour); asking again after "
                     + time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ADSB_Q["until"])) + (f". It said: {why}" if why else ""))
                 ADSB_429.update(n=0, logged=time.time())
             break

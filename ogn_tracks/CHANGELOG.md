@@ -1,3 +1,6 @@
+## 0.9.69
+- ADS-B: the server counts its own requests to adsb.lol and stops at 90% of the hourly and 95% of the daily limit, because adsb.lol can revoke a key that keeps hitting its limits (300 an hour and 1,000 a day with a free key). The count survives a restart.
+
 ## 0.9.68
 - ADS-B works again: adsb.lol now answers only 500 requests a day per internet address, and this add-on asked thousands of times, so it was refused nearly always. It now asks only for areas somebody has open in Glidar: every minute while there are ADS-B gliders, else every 10 minutes. When the day's requests are used up it waits as long as adsb.lol says, for all areas together.
 - New option `adsb_key` for an adsb.lol API key, which allows more requests a day. With a feeder key (7,200 a day) areas nobody is looking at are recorded too.
