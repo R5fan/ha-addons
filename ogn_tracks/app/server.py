@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.67"
+VERSION = "0.9.68"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -41,7 +41,7 @@ DEFAULTS = {"regions": ["-23.43,18.27,500", "51.0,4.8,300"], "aircraft_types": [
             "convek_times_utc": ["10:00", "12:00", "14:00"], "convek_refresh_utc": ["05:30", "10:30"],
             "mapshare": [], "mapshare_poll_s": 120, "mapshare_max": 50,
             "ha_sensors": True, "snapshots": True, "glidar_url": "https://glidar.org",
-            "adsb": True, "adsb_poll_s": 30, "phone": True, "phone_key": "", "admin_key": "", "adsb_url": "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}",
+            "adsb": True, "adsb_poll_s": 30, "adsb_key": "", "phone": True, "phone_key": "", "admin_key": "", "adsb_url": "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}",
             "sat": True, "sat_regions": ["-23.43,18.27,650", "50.8,4.6,330"]}
 
 
@@ -973,6 +973,7 @@ class H(BaseHTTPRequestHandler):
             u = urlparse(self.path)
             q = parse_qs(u.query)
             path = u.path.rstrip("/") or "/"
+            note_view(q)
             now = int(time.time() * 1000)
             frm, to, since = qint(q, "from", now - 86400000), qint(q, "to", now + 3600000), qint(q, "since", -1)
             step = qint(q, "step", 0)
@@ -2789,40 +2790,119 @@ ADSB_META = {}    # dev -> (registration, ICAO type) from the ADS-B data
 ADSB_ALIAS = {}   # ICAO hex -> OGN dev of the glider it flies with (same aircraft: FLARM and transponder)
 
 
-ADSB_NEXT = {}    # region index -> earliest time (s) to ask again, after adsb.lol said "too many requests"
+# adsb.lol answers a limited number of requests a day: 500 per internet address, more with a key (option adsb_key). So only areas
+# somebody is looking at are asked for: every minute while there are ADS-B gliders in them, else every 10 minutes. With a
+# large allowance (a feeder key, 7,200 a day) other areas are recorded too, as long as the day's requests are not used up too fast.
+ADSB_Q = {"limit": 500, "left": None, "reset": 0, "until": 0, "no": 0}    # the allowance, as adsb.lol reports it; until: no requests before then,
+                  # no: refusals in a row
+ADSB_ASK = {}     # region index -> [time (s) of the last request, gliders in the answer]
+VIEWED = {}       # region index -> time (s) somebody last had that area open
 ADSB_429 = {"n": 0, "logged": 0}
 
 
-def adsb_poll(now_ms):
-    n_new, live, asked = 0, 0, 0
-    for ri, (la, lo, km) in enumerate(OPT["regions"]):
-        # only where it is daytime (local solar time 6:00-20:30): nobody glides at night, and fewer calls keep adsb.lol happy
-        sol = (now_ms / 3600000 + lo / 15) % 24
-        if sol < 6 or sol > 20.5 or time.time() < ADSB_NEXT.get(ri, 0):
+def note_view(q):
+    """remember which area a visitor looks at, from the place in the page's own requests (la/lo or near)"""
+    try:
+        if "la" in q and "lo" in q:
+            la, lo = float(q["la"][0]), float(q["lo"][0])
+        elif "near" in q:
+            la, lo = (float(x) for x in q["near"][0].split(",")[:2])
+        else:
+            return
+        i = region_of(la, lo)
+        if hav(la, lo, OPT["regions"][i][0], OPT["regions"][i][1]) <= OPT["regions"][i][2]:
+            VIEWED[i] = time.time()
+    except (ValueError, IndexError):
+        pass
+
+
+def adsb_quota(h, now):
+    """take over the allowance from an answer's headers"""
+    def num(k):
+        m = [int(x) for x in re.findall(r"(?<![\w=])\d+", h.get(k) or "")]
+        return max(m) if m else None
+    lim, left, rst = num("x-ratelimit-limit"), num("x-ratelimit-remaining"), num("x-ratelimit-reset")
+    if lim:
+        ADSB_Q["limit"] = lim
+    if left is not None:
+        ADSB_Q["left"] = left
+    ADSB_Q["reset"] = now + rst if rst and rst <= 86400 else (now // 86400 + 1) * 86400
+    if lim or left is not None:
+        STATE["adsb_limit"], STATE["adsb_left"] = ADSB_Q["limit"], ADSB_Q["left"]
+
+
+def adsb_due(now):
+    """indices of the areas to ask for now, those being watched first"""
+    if now < ADSB_Q["until"]:
+        return []
+    big = ADSB_Q["limit"] >= 5000
+    # ahead of an even spread over the day? then there is room for areas nobody is looking at
+    room = big and (ADSB_Q["left"] is None or ADSB_Q["left"] / ADSB_Q["limit"] > max(0, ADSB_Q["reset"] - now) / 86400)
+    out = []
+    for i, (la, lo, km) in enumerate(OPT["regions"]):
+        # only where it is daytime (local solar time 6:00-20:30): nobody glides at night
+        if not 6 <= (now / 3600 + lo / 15) % 24 <= 20.5:
             continue
-        if asked:
+        seen = now - VIEWED.get(i, 0) < 300
+        if not seen and not room:
+            continue
+        t, n = ADSB_ASK.get(i, (0, 0))
+        if now - t >= ((max(10, int(OPT.get("adsb_poll_s", 30))) if big else 60) if n else 600) - 2:
+            out.append((not seen, t, i))
+    return [i for _, _, i in sorted(out)]
+
+
+def adsb_poll(now_ms):
+    n_new, live = 0, 0
+    for k, ri in enumerate(adsb_due(now_ms / 1000)):
+        la, lo, km = OPT["regions"][ri]
+        if k:
             time.sleep(2)   # spread the calls instead of a burst every poll
-        asked += 1
+            now_ms = time.time() * 1000
         nm = max(10, min(250, round(km / 1.852)))
         url = OPT["adsb_url"].format(lat=f"{la:.3f}", lon=f"{lo:.3f}", nm=nm)
-        req = urllib.request.Request(url, headers={"User-Agent": "ogn-track-recorder/" + VERSION + " (glidar.org)"})
+        hd = {"User-Agent": "ogn-track-recorder/" + VERSION + " (glidar.org)"}
+        if OPT.get("adsb_key"):
+            hd["x-api-key"] = OPT["adsb_key"]
+        ADSB_ASK[ri] = [now_ms / 1000, ADSB_ASK.get(ri, (0, 0))[1]]
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=hd), timeout=20) as r:
+                adsb_quota(r.headers, now_ms / 1000)
+                ADSB_Q["no"] = 0
                 d = json.load(r)
         except urllib.error.HTTPError as e:
             if e.code != 429:
                 raise
+            # the allowance counts for all areas together: no requests at all until adsb.lol says so
+            adsb_quota(e.headers, now_ms / 1000)
             try:
                 wait = int(e.headers.get("Retry-After") or 0)
             except ValueError:
                 wait = 0
-            ADSB_NEXT[ri] = time.time() + max(60, min(900, wait))
+            if ADSB_Q["left"] == 0 and not wait:
+                wait = ADSB_Q["reset"] - now_ms / 1000
+            # refused again right after a pause: wait longer each time, up to an hour, whatever the answer says
+            ADSB_Q["no"] += 1
+            wait = max(60, min(86400, wait), min(3600, 60 * 2 ** min(6, ADSB_Q["no"] - 1)))
+            ADSB_Q["until"] = now_ms / 1000 + wait
+            try:
+                why = e.read(200).decode("utf-8", "replace")
+            except Exception:
+                why = ""
+            STATE["adsb_refusal"] = {"t": int(now_ms), "retry_after": e.headers.get("Retry-After"), "limit": e.headers.get("x-ratelimit-limit"),
+                                     "left": e.headers.get("x-ratelimit-remaining")}      # the text only goes to the log: it may hold our address
+            STATE["adsb_paused_until"] = int(ADSB_Q["until"] * 1000)
             ADSB_429["n"] += 1
             STATE["adsb_slowdowns"] = STATE.get("adsb_slowdowns", 0) + 1
             if time.time() - ADSB_429["logged"] > 3600:
-                log(f"ADS-B: adsb.lol asked to slow down ({ADSB_429['n']} times since the last note); pausing that area for a while")
+                log(f"ADS-B: adsb.lol refused, most likely because the day's requests are used up ({ADSB_Q['limit']} a day); asking again after "
+                    + time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ADSB_Q["until"])) + (f". It said: {why}" if why else ""))
                 ADSB_429.update(n=0, logged=time.time())
-            continue
+            break
+        except Exception:
+            ADSB_ASK[ri][0] -= 540 if not ADSB_ASK[ri][1] else 0      # no answer: try this area again after a minute
+            raise
+        live0 = live
         for a in d.get("ac") or []:
             hx = str(a.get("hex") or "").upper()
             if not re.fullmatch(r"[0-9A-F]{6}", hx) or a.get("lat") is None or a.get("lon") is None:
@@ -2870,14 +2950,15 @@ def adsb_poll(now_ms):
                 BUF.append((dv, t, la5, lo5, al, 1))
                 ACT[dv] = 1
             n_new += 1
-    return n_new, live
+        ADSB_ASK[ri][1] = live - live0
+    return n_new, sum(v[1] for v in ADSB_ASK.values() if now_ms / 1000 - v[0] < 900)
 
 
 def adsb_loop():
     if not OPT.get("adsb"):
         log("ADS-B: off")
         return
-    log("ADS-B: polling", OPT["adsb_url"].split("/v2")[0], "every", OPT["adsb_poll_s"], "s")
+    log("ADS-B: polling", OPT["adsb_url"].split("/v2")[0], "with a key" if OPT.get("adsb_key") else "without a key (500 requests a day)")
     fails = 0
     while True:
         try:

@@ -16,7 +16,8 @@ flight of the day, even if your phone only opened the map later.
 | `ssl` | `false` | Serve HTTPS directly using certificates in `/ssl` (e.g. from the Let's Encrypt or DuckDNS add-on) |
 | `certfile` / `keyfile` | `fullchain.pem` / `privkey.pem` | Certificate file names inside `/ssl` |
 | `adsb` | `true` | Also record gliders from ADS-B (the free adsb.lol network), to fill gaps where OGN has no coverage |
-| `adsb_poll_s` | `30` | How often to ask adsb.lol, in seconds |
+| `adsb_poll_s` | `30` | How often to look whether adsb.lol should be asked, in seconds; with a feeder key also how often an area with ADS-B gliders is asked |
+| `adsb_key` | empty | Your adsb.lol API key, if you have one. Without a key adsb.lol answers 500 requests a day, with a free key on request 1,000, with a feeder key (you run a receiver for them) 7,200. Keys: https://adsb.lol/mmb and https://adsb.lol/request |
 | `phone` | `true` | Accept positions from pilots' phones running Traccar Client (see below) |
 | `admin_key` | empty | Optional: if set, the tracker page asks for it before changes |
 | `phone_key` | empty | Optional: if set, phones must add `?key=…` to the server URL |

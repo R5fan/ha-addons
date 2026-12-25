@@ -1,3 +1,8 @@
+## 0.9.68
+- ADS-B works again: adsb.lol now answers only 500 requests a day per internet address, and this add-on asked thousands of times, so it was refused nearly always. It now asks only for areas somebody has open in Glidar: every minute while there are ADS-B gliders, else every 10 minutes. When the day's requests are used up it waits as long as adsb.lol says, for all areas together.
+- New option `adsb_key` for an adsb.lol API key, which allows more requests a day. With a feeder key (7,200 a day) areas nobody is looking at are recorded too.
+- `/api/status` shows `adsb_limit`, `adsb_left` (requests left today), `adsb_paused_until` and `adsb_refusal` (what adsb.lol said when it last refused).
+
 ## 0.9.67
 - Admin page: each satellite tracker has a Pilot field. Fill it in when someone else flies with the tracker than the name on its Garmin or SPOT page; left empty, that page's name is shown as before.
 - Admin page: "Hide the name on Glidar" shows a tracker without any pilot name.
