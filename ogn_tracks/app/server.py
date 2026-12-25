@@ -1469,6 +1469,7 @@ def _climbs(s, mindur=60, mingain=80):
 
 
 LTH_CACHE = {}   # (end minute) -> live thermals
+REL = {}         # (dev, 5-minute slot) -> release time of the flight then (see _released)
 CB_CACHE = {}    # (from, near) -> (computed at, result)
 
 
@@ -1527,6 +1528,33 @@ def cloudbase_day(c, frm, to, near, now):
 
 
 
+def _released(c, dev, g0, t_end):
+    """When the glider's current flight got past its launch: the first moment it was more than 1000 m above the ground or
+    more than 6 km from where it took off. 0 when the take-off is not in the last 12 hours (unknown: treat as released), None
+    while it is still in the launch."""
+    key = (dev, t_end // 300000)
+    if key in REL:
+        return REL[key]
+    if len(REL) > 4000:
+        REL.clear()
+    rows = c.execute("SELECT t,lat,lon,alt FROM pts WHERE dev=? AND t>=? AND t<=? ORDER BY t", (dev, t_end - 12 * 3600000, t_end)).fetchall()
+    if not rows:
+        return 0
+    i0 = None
+    for i, (t, la, lo, al) in enumerate(rows):
+        if 0 < al <= g0 + 80:
+            i0 = i            # the last moment on (or just off) the ground
+    if i0 is None:
+        REL[key] = 0; return 0
+    t_, la0, lo0, _ = rows[i0]; kc = math.cos(math.radians(la0 / 1e5))
+    for t, la, lo, al in rows[i0:]:
+        if al - g0 > 1000 or math.hypot((la - la0) / 1e5 * 111.2, (lo - lo0) / 1e5 * 111.2 * kc) > 6:
+            REL[key] = t / 1000
+            return t / 1000
+    REL[key] = None
+    return None
+
+
 def live_thermals(c, t_end, span=90 * 60000):
     """Thermals that gliders circled in during the span before t_end, from all stored tracks. Climbs within
     1.2 km and 20 minutes of each other are one thermal; each one lists who used it, how well, from what height to what height."""
@@ -1553,6 +1581,9 @@ def live_thermals(c, t_end, span=90 * 60000):
         g0 = gnd.get(dev, min(p[3] for p in L))
         for t0, t1, la, lo, a0, a1, r, lat_, lot_, w in _climbs(L, 40, 50):
             if a0 - g0 < 250:
+                continue
+            rel = _released(c, dev, g0, t_end)
+            if rel is None or t0 < rel:      # still the launch: a self-launcher circling up near its field is not a thermal
                 continue
             live = L[-1][0] - t1 < 45 and t_end / 1000 - L[-1][0] < 90
             cl.append({"dev": dev, "t0": int(t0 * 1000), "t1": int(t1 * 1000), "la": lat_, "lo": lot_, "a0": int(a0), "a1": int(a1),

@@ -1,3 +1,6 @@
+## 0.9.59
+- Live thermals: a glider's launch is no longer marked as a thermal. Climbs only count once the glider has been more than 1000 m above the ground or more than 6 km from where it took off (self-launchers circling up under engine near their field were showing as thermals).
+
 ## 0.9.58
 - New `/api/cloudbase`: cloud base through the day near a site (every 10 min, from the tops of good climbs, corrected by later climbs and smoothed), so the 3D clouds in Glidar keep a steady base in replay.
 
