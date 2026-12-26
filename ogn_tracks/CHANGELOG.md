@@ -1,3 +1,6 @@
+## 0.9.70
+- Cloud base in the Andes near Santiago: a finer forecast (88 points about 25 to 45 km apart, from the ICON model through Open-Meteo, every 6 hours) instead of points 150 km apart, the nearest of which lies in the valley. Over the high mountains the base was 1 to 2 km too low. Shown on Glidar's test site first.
+
 ## 0.9.69
 - ADS-B: the server counts its own requests to adsb.lol and stops at 90% of the hourly and 95% of the daily limit, because adsb.lol can revoke a key that keeps hitting its limits (300 an hour and 1,000 a day with a free key). The count survives a restart.
 

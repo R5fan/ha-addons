@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.69"
+VERSION = "0.9.70"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -1537,6 +1537,80 @@ def cb_forecast(near, frm, to, now):
     return pts
 
 
+# High mountains where the coarse forecast is far too low: the nearest point can be in a valley while the gliders are over 5000 m
+# peaks beside it. (lat min, lat max, lat step, lon min, lon max, lon step) of a finer grid, used when `near` is inside it.
+CB_MTN = [(-35.4, -31.4, .4, -71.1, -69.35, .25)]      # the Andes at Santiago
+
+
+def cb_parcel(el, T, Td, tl, z700):
+    """How high thermals get (m MSL) from ground at el, for a forecast temperature profile tl {hPa: deg C}: the lower of the
+    cumulus base and the height where air 1 degree warmer than the ground forecast stops rising. Over high ground (from
+    2000 m, fully from 4000 m) only the latter: sunlit slopes send up warmer, drier air than the model's average square.
+    Checked for 25 December 2026 at Santiago against GOES-19 cloud tops (over ground above 2000 m 0.9 km above this base in
+    the median; 1.8-2.6 km with the coarse points) and the tops of climbs in circles (straight flight may be wave, above cloud).
+    Returns (base, dry thermals 0/1)."""
+    th = lambda a, b: 29.27 * ((tl[a] + tl[b]) / 2 + 273.15) * math.log(a / b)
+    z = {700: z700, 850: z700 - th(850, 700), 600: z700 + th(700, 600)}
+    z[500] = z[600] + th(600, 500); z[400] = z[500] + th(500, 400)
+    pr = [(el, T)] + [(z[l], tl[l]) for l in (850, 700, 600, 500, 400) if z[l] > el + 80]
+    lcl = el + 125 * max(0, T - Td); top = pr[-1][0]
+    for (za, ta), (zb, tb) in zip(pr, pr[1:]):
+        db = T + 1 - .0098 * (zb - el) - tb
+        if db < 0:
+            da = max(0, T + 1 - .0098 * (za - el) - ta)
+            top = za + (zb - za) * da / (da - db)
+            break
+    w = max(0, min(1, (el - 2000) / 2000))
+    v = lcl if top - el < 300 else min(lcl, top)      # no thermals yet: where cumulus would be
+    return int(max(v + (max(top, v) - v) * w, el + 600 * w)), 1 if lcl > top + 200 else 0
+
+
+def cb_fine(near, frm, to, now):
+    """The finer cloud base forecast (ICON through Open-Meteo) for a site in CB_MTN, [] elsewhere. Same form as cb_forecast.
+    Live data is fetched every 6 hours, as often as the model runs."""
+    g = next((g for g in CB_MTN if g[0] <= near[0] <= g[1] and g[3] <= near[1] <= g[4]), None)
+    if not g:
+        return []
+    live = to > now - 2 * 86400000
+    key = ("fine", g, "live" if live else time.strftime("%Y-%m-%d", time.gmtime(frm / 1000)))
+    with CBF_LOCK:
+        hit = CBF_CACHE.get(key)
+    if hit and ((hit[1] and (not live or now - hit[0] < 6 * 3600000)) or now - hit[2] < 1800000):
+        return hit[1]
+    P = [(round(g[0] + j * g[2], 3), round(g[3] + i * g[5], 3)) for j in range(int((g[1] - g[0]) / g[2] + 1.01))
+         for i in range(int((g[4] - g[3]) / g[5] + 1.01))]
+    when = "&past_days=1&forecast_days=2" if live else (
+        "&start_date=" + time.strftime("%Y-%m-%d", time.gmtime(frm / 1000)) + "&end_date=" + time.strftime("%Y-%m-%d", time.gmtime(to / 1000)))
+    # elevation=nan: temperatures at the model's own ground, which is what its profile belongs to
+    url = ("https://api.open-meteo.com/v1/forecast?latitude=" + ",".join(str(p[0]) for p in P) + "&longitude=" + ",".join(str(p[1]) for p in P) +
+           "&elevation=" + ",".join(["nan"] * len(P)) + "&models=icon_seamless&hourly=temperature_2m,dew_point_2m,geopotential_height_700hPa," +
+           ",".join(f"temperature_{l}hPa" for l in (850, 700, 600, 500, 400)) + "&timezone=GMT" + when)
+    pts = []
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "ogn-track-recorder/" + VERSION + " (glidar.org)"})
+        with urllib.request.urlopen(req, timeout=40) as r:
+            js = json.load(r)
+        for (la, lo), o in zip(P, js if isinstance(js, list) else [js]):
+            H = o["hourly"]; rr = []
+            for i, ts in enumerate(H["time"]):
+                T, Td, z7 = H["temperature_2m"][i], H["dew_point_2m"][i], H["geopotential_height_700hPa"][i]
+                tl = {l: H[f"temperature_{l}hPa"][i] for l in (850, 700, 600, 500, 400)}
+                if None in (T, Td, z7) or None in tl.values() or o.get("elevation") is None:
+                    continue
+                rr.append([calendar.timegm(time.strptime(ts, "%Y-%m-%dT%H:%M")) * 1000, *cb_parcel(o["elevation"], T, Td, tl, z7)])
+            if rr:
+                pts.append({"la": la, "lo": lo, "r": rr})
+    except Exception as e:
+        log(f"mountain cloud base: Open-Meteo did not answer ({str(e)[:80]})")
+        pts = []
+    with CBF_LOCK:
+        # after a refusal the last data is kept and asked again after half an hour
+        CBF_CACHE[key] = (now, pts, now) if pts else (hit[0] if hit else 0, hit[1] if hit else [], now)
+        if len(CBF_CACHE) > 40:
+            CBF_CACHE.pop(next(iter(CBF_CACHE)))
+        return CBF_CACHE[key][1]
+
+
 def _fc_at(pts, t, near, km=250):
     """Median forecast cloud base (m MSL) at time t over the forecast points within km of near, or None."""
     v = []
@@ -1668,7 +1742,7 @@ def cloudbase_day(c, frm, to, near, now):
             vals = [r_[1] for r_ in rs]; sm2 = [sorted(vals[max(0, i - 3):i + 4])[len(vals[max(0, i - 3):i + 4]) // 2] for i in range(len(vals))]
             cells.append({"la": round((ci + .5) * CS, 3), "lo": round((cj + .5) * CS, 3), "n": len(xs),
                           "r": [[rs[i][0] * 1000, int(max(-1500, min(1500, sm2[i])))] for i in range(len(rs))]})
-    res = {"from": frm, "to": to, "n": len(tops), "cb": out, "cells": cells, "fc": fc, "fcm": 400}
+    res = {"from": frm, "to": to, "n": len(tops), "cb": out, "cells": cells, "fc": fc, "fcm": 400, "ff": cb_fine(near, frm, to, now)}
     CB_CACHE[key] = (now, res)
     if len(CB_CACHE) > 30:
         CB_CACHE.pop(next(iter(CB_CACHE)))
