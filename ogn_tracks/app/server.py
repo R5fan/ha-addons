@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.70"
+VERSION = "0.9.71"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -495,12 +495,28 @@ def garbled(rows, sc=1e5):
     return bad >= 8 and bad > 0.04 * n
 
 
+def drop_fast_adsb(rows, sc=1e5):
+    """Some gliders are in the OGN database under the transponder address of another aircraft (seen: D-5241, an ASW 24, under
+    the address of a Citation jet). When the ADS-B points (src 1) of a device fly faster than a glider can, three times or
+    more, they all belong to that other aircraft: only the rest is kept. rows: (t ms, lat, lon, alt, src)"""
+    fast, a = 0, None
+    for b in rows:
+        if b[4] != 1:
+            continue
+        if a and 20000 <= b[0] - a[0] <= 300000 and _km((0, a[1] / sc, a[2] / sc), (0, b[1] / sc, b[2] / sc)) / ((b[0] - a[0]) / 3.6e6) > 400:
+            fast += 1
+            if fast >= 3:
+                return [r for r in rows if r[4] != 1]
+        a = b
+    return rows
+
+
 def track_query(c, devs, frm, to, since, step, near=None):
     out = {}
     for dev in devs:
         rows = c.execute("SELECT t,lat,lon,alt,src FROM pts WHERE dev=? AND t>=? AND t<=? AND t>? ORDER BY t",
                          (dev, frm, to, since)).fetchall()
-        rows = one_region(rows, near)
+        rows = drop_fast_adsb(one_region(rows, near))
         if not rows or garbled(rows):
             continue
         pts, lt = [], -10 ** 15
@@ -1373,10 +1389,11 @@ def flown_since(c, since):
     """km per aircraft since `since`: the free distance (as Glidar's glider card shows it) when numpy is there,
     otherwise the track measured in steps of at least 3 km (no thermal circling), airborne parts only"""
     tracks = {}
-    for dev, t, la, lo, al in c.execute("SELECT dev,t,lat,lon,alt FROM pts WHERE t>=? ORDER BY dev,t", (since,)):
-        tracks.setdefault(dev, []).append((t, la / 1e5, lo / 1e5, al or 0))
+    for dev, t, la, lo, al, sc in c.execute("SELECT dev,t,lat,lon,alt,src FROM pts WHERE t>=? ORDER BY dev,t", (since,)):
+        tracks.setdefault(dev, []).append((t, la / 1e5, lo / 1e5, al or 0, sc))
     out = {}
     for dev, h in tracks.items():
+        h = [q[:4] for q in drop_fast_adsb(h, 1)]
         if garbled(h, 1):
             continue
         h = sane_track(h)
@@ -2861,6 +2878,11 @@ def mapshare_loop():
 # OGN has nothing recent. Only gliders: ADS-B category B1, or an address the OGN database lists as a glider.
 ADSB_SEEN = {}    # dev -> time (ms) of the last ADS-B position
 ADSB_META = {}    # dev -> (registration, ICAO type) from the ADS-B data
+ADSB_NOT = {}     # address -> time (ms) it was last seen to be another aircraft than the glider the OGN database has under it
+# ICAO types of gliders and motor gliders as adsb.lol names them (its general ones first)
+GL_TYPES = set("""GLID GLIM SF25 SF28 DIMO G109 G103 VENT NIMB DUOD DISC ARCU ARCP ARCE ANTA JS1 JS3 JS3E JS3J RF3 RF4 RF5 RF9 RF10
+AS14 AS16 AS20 AS21 AS22 AS24 AS25 AS26 AS28 AS29 AS30 AS31 AS32 AS33 AS34 A33E A33P DG40 DG50 DG60 DG80 DG1T LK7E LK8 LK9 LK10 LK17 LK19 LK20
+PISI PIVI TAUR SINU TFUN AV68 S10 S12 SLG2 XIMA FOX""".split())
 ADSB_ALIAS = {}   # ICAO hex -> OGN dev of the glider it flies with (same aircraft: FLARM and transponder)
 
 
@@ -2955,6 +2977,22 @@ def adsb_due(now):
     return [i for _, _, i in sorted(out)][:left]
 
 
+def adsb_other(hx, a, now_ms):
+    """Is this another aircraft than the glider the OGN database lists under its address? Some owners registered a wrong ID there,
+    which is the transponder address of a jet or a light plane: that one then showed up under the glider's name."""
+    if a.get("category") == "B1":
+        return False
+    gs, d = a.get("gs"), DDB.get(hx)
+    typ, reg = (a.get("t") or "").strip().upper(), _regkey(a.get("r"))
+    if (a.get("category") in ("A2", "A3", "A4", "A5", "A6", "A7")
+            or isinstance(gs, (int, float)) and gs > 220                                          # knots: over 400 km/h
+            or typ and typ not in GL_TYPES and reg and d and _regkey(d[0]) and _regkey(d[0]) != reg):
+        if hx not in ADSB_NOT:
+            log(f"ADS-B {hx}: the OGN database has a glider under this address, but it is another aircraft ({typ or 'type unknown'}): left out")
+        ADSB_NOT[hx] = now_ms
+    return now_ms - ADSB_NOT.get(hx, -1e15) < 86400000
+
+
 def adsb_poll(now_ms):
     n_new, live = 0, 0
     for k, ri in enumerate(adsb_due(now_ms / 1000)):
@@ -3012,6 +3050,9 @@ def adsb_poll(now_ms):
             # a transponder set to the glider category, or a known glider; never one the DDB lists as something else
             # (an ultralight tow plane sent glider category and showed up as a glider)
             if not (a.get("category") == "B1" or hx in GLIDERS) or hx in NOTRACK or hx in NONGL:
+                continue
+            if adsb_other(hx, a, now_ms):
+                ADSB_SEEN.pop(hx, None)
                 continue
             if a.get("alt_baro") == "ground":
                 continue

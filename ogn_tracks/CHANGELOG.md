@@ -1,3 +1,7 @@
+## 0.9.71
+- ADS-B: a jet or light plane no longer shows up as a glider. Some gliders are in the OGN device database under an ID that is really the transponder address of another aircraft (seen: D-5241, an ASW 24, under the address of a Citation jet, and OK-7430, an Astir, under that of an Airbus A320). Such an aircraft is now recognised by its category, speed or registration and left out.
+- Points of such an aircraft that were already recorded are left out of the glider's track, barogram and distance, so they no longer hide the glider's own FLARM track.
+
 ## 0.9.70
 - Cloud base in the Andes near Santiago: a finer forecast (88 points about 25 to 45 km apart, from the ICON model through Open-Meteo, every 6 hours) instead of points 150 km apart, the nearest of which lies in the valley. Over the high mountains the base was 1 to 2 km too low. Shown on Glidar's test site first.
 
