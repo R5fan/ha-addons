@@ -24,7 +24,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.71"
+VERSION = "0.9.72"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -41,7 +41,7 @@ DEFAULTS = {"regions": ["-23.43,18.27,500", "51.0,4.8,300"], "aircraft_types": [
             "convek_times_utc": ["10:00", "12:00", "14:00"], "convek_refresh_utc": ["05:30", "10:30"],
             "mapshare": [], "mapshare_poll_s": 120, "mapshare_max": 50,
             "ha_sensors": True, "snapshots": True, "glidar_url": "https://glidar.org",
-            "adsb": True, "adsb_poll_s": 30, "adsb_key": "", "phone": True, "phone_key": "", "admin_key": "", "adsb_url": "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}",
+            "adsb": True, "adsb_poll_s": 30, "adsb_key": "", "phone": True, "phone_key": "", "admin_key": "", "receiver": True, "receiver_url": "", "adsb_url": "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}",
             "sat": True, "sat_regions": ["-23.43,18.27,650", "50.8,4.6,330"]}
 
 
@@ -68,7 +68,8 @@ def load_opts():
 OPT = load_opts()
 STATE = {"connected": False, "since": None, "lines": 0, "positions": 0, "stored": 0,
          "last_rx": None, "ddb_devices": 0, "errors": 0,
-         "adsb_polls": 0, "adsb_points": 0, "adsb_gliders_now": 0, "adsb_error": None}
+         "adsb_polls": 0, "adsb_points": 0, "adsb_gliders_now": 0, "adsb_error": None,
+         "receiver_ok": False, "receiver_aircraft": 0, "receiver_t": None, "receiver_error": None}
 
 # ---------------- storage ----------------
 
@@ -1001,6 +1002,19 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, ADMIN_HTML, "text/html; charset=utf-8")
             if path in ("/api/sat", "/api/sat/info", "/api/sat/tile"):
                 return self.sat(path, q)
+            m = re.match(r"^/api/aircraft(?:/([0-9A-Fa-f]{6}))?$", path)
+            if m:        # what the own ADS-B receiver hears, gliders excepted
+                if m.group(1):
+                    with RX_LOCK:
+                        v = RX.get(m.group(1).upper())
+                        v = dict(v, p=list(v["p"])) if v else None
+                    return self.send(200, {"now": now, "ac": v})
+                try:
+                    bb = [float(v) for v in q["bbox"][0].split(",")] if q.get("bbox") else None
+                    bb = bb if bb and len(bb) == 4 else None
+                except ValueError:
+                    bb = None
+                return self.send(200, {"now": now, "ok": STATE["receiver_ok"], "ac": rx_list(bb, now)})
             if path == "/phone":
                 return self.send(200, PHONE_HTML.replace("KEY?", "true?" if OPT.get("phone_key") else "false?"), "text/html; charset=utf-8")
             try:
@@ -2993,6 +3007,62 @@ def adsb_other(hx, a, now_ms):
     return now_ms - ADSB_NOT.get(hx, -1e15) < 86400000
 
 
+def adsb_gliders(acs, now_ms):
+    """store the gliders among these aircraft (readsb's format: adsb.lol and the own receiver); returns (new points, gliders seen)"""
+    n_new, live = 0, 0
+    for a in acs:
+        hx = str(a.get("hex") or "").upper()
+        if not re.fullmatch(r"[0-9A-F]{6}", hx) or a.get("lat") is None or a.get("lon") is None:
+            continue
+        # a transponder set to the glider category, or a known glider; never one the DDB lists as something else
+        # (an ultralight tow plane sent glider category and showed up as a glider)
+        if not (a.get("category") == "B1" or hx in GLIDERS) or hx in NOTRACK or hx in NONGL:
+            continue
+        if adsb_other(hx, a, now_ms):
+            ADSB_SEEN.pop(hx, None)
+            continue
+        if a.get("alt_baro") == "ground":
+            continue
+        sp = a.get("seen_pos", a.get("seen", 0)) or 0
+        if sp > 30:
+            continue
+        ft = a.get("alt_geom") if isinstance(a.get("alt_geom"), (int, float)) else a.get("alt_baro")
+        if not isinstance(ft, (int, float)):
+            continue
+        lat, lon = float(a["lat"]), float(a["lon"])
+        if not in_regions(lat, lon):
+            continue
+        t = int(now_ms - sp * 1000)
+        live += 1
+        ADSB_META[hx] = ((a.get("r") or "").strip(), (a.get("t") or "").strip())
+        la5, lo5, al = round(lat * 1e5), round(lon * 1e5), round(ft * 0.3048)
+        dv = ADSB_ALIAS.get(hx)
+        if not dv:
+            dv = flies_with(hx, t, la5, lo5, al)
+            if dv:      # the transponder of a glider that also sends FLARM: one track, under the OGN device
+                ADSB_ALIAS[hx] = dv
+                move_track(hx, dv)
+                c = pool_get()
+                try:
+                    c.execute("INSERT OR REPLACE INTO adsb_alias VALUES(?,?)", (hx, dv))
+                    c.commit()
+                finally:
+                    pool_put(c)
+                log(f"ADS-B {hx} flies with {(DDB.get(dv) or ('',))[0] or dv}: its positions now join that glider's track")
+            else:
+                dv = hx
+        ADSB_SEEN[dv] = max(ADSB_SEEN.get(dv, 0), t)
+        l = LAST.get(hx)
+        if l and (t - l[0] < OPT["min_interval_s"] * 1000 or (l[1] == la5 and l[2] == lo5)):
+            continue
+        LAST[hx] = (t, la5, lo5)
+        with BUF_LOCK:
+            BUF.append((dv, t, la5, lo5, al, 1))
+            ACT[dv] = 1
+        n_new += 1
+    return n_new, live
+
+
 def adsb_poll(now_ms):
     n_new, live = 0, 0
     for k, ri in enumerate(adsb_due(now_ms / 1000)):
@@ -3042,58 +3112,9 @@ def adsb_poll(now_ms):
         except Exception:
             ADSB_ASK[ri][0] -= 540 if not ADSB_ASK[ri][1] else 0      # no answer: try this area again after a minute
             raise
-        live0 = live
-        for a in d.get("ac") or []:
-            hx = str(a.get("hex") or "").upper()
-            if not re.fullmatch(r"[0-9A-F]{6}", hx) or a.get("lat") is None or a.get("lon") is None:
-                continue
-            # a transponder set to the glider category, or a known glider; never one the DDB lists as something else
-            # (an ultralight tow plane sent glider category and showed up as a glider)
-            if not (a.get("category") == "B1" or hx in GLIDERS) or hx in NOTRACK or hx in NONGL:
-                continue
-            if adsb_other(hx, a, now_ms):
-                ADSB_SEEN.pop(hx, None)
-                continue
-            if a.get("alt_baro") == "ground":
-                continue
-            sp = a.get("seen_pos", a.get("seen", 0)) or 0
-            if sp > 30:
-                continue
-            ft = a.get("alt_geom") if isinstance(a.get("alt_geom"), (int, float)) else a.get("alt_baro")
-            if not isinstance(ft, (int, float)):
-                continue
-            lat, lon = float(a["lat"]), float(a["lon"])
-            if not in_regions(lat, lon):
-                continue
-            t = int(now_ms - sp * 1000)
-            live += 1
-            ADSB_META[hx] = ((a.get("r") or "").strip(), (a.get("t") or "").strip())
-            la5, lo5, al = round(lat * 1e5), round(lon * 1e5), round(ft * 0.3048)
-            dv = ADSB_ALIAS.get(hx)
-            if not dv:
-                dv = flies_with(hx, t, la5, lo5, al)
-                if dv:      # the transponder of a glider that also sends FLARM: one track, under the OGN device
-                    ADSB_ALIAS[hx] = dv
-                    move_track(hx, dv)
-                    c = pool_get()
-                    try:
-                        c.execute("INSERT OR REPLACE INTO adsb_alias VALUES(?,?)", (hx, dv))
-                        c.commit()
-                    finally:
-                        pool_put(c)
-                    log(f"ADS-B {hx} flies with {(DDB.get(dv) or ('',))[0] or dv}: its positions now join that glider's track")
-                else:
-                    dv = hx
-            ADSB_SEEN[dv] = max(ADSB_SEEN.get(dv, 0), t)
-            l = LAST.get(hx)
-            if l and (t - l[0] < OPT["min_interval_s"] * 1000 or (l[1] == la5 and l[2] == lo5)):
-                continue
-            LAST[hx] = (t, la5, lo5)
-            with BUF_LOCK:
-                BUF.append((dv, t, la5, lo5, al, 1))
-                ACT[dv] = 1
-            n_new += 1
-        ADSB_ASK[ri][1] = live - live0
+        n, m = adsb_gliders(d.get("ac") or [], now_ms)
+        n_new, live = n_new + n, live + m
+        ADSB_ASK[ri][1] = m
     return n_new, sum(v[1] for v in ADSB_ASK.values() if now_ms / 1000 - v[0] < 900)
 
 
@@ -3123,6 +3144,156 @@ def adsb_loop():
             if fails in (3, 30) or fails % 300 == 0:
                 log("ADS-B:", e)
         time.sleep(max(10, int(OPT.get("adsb_poll_s", 20))) * (1 if fails < 3 else 3))
+
+
+# ---------------- the own ADS-B receiver ----------------
+# An ADS-B receiver on this network (the Aviation Feeder add-on, or any readsb / tar1090) hears every aircraft with a transponder
+# around it, once a second and without a daily limit. Its gliders are stored like those from adsb.lol. The other aircraft are not
+# stored: they are kept in memory, with the last hour of their track, for Glidar's "Other aircraft" (/api/aircraft).
+# Where the receiver stands, and how far and in which direction it hears an aircraft, is never passed on.
+RX = {}            # ICAO address -> {what is known now, "p": [[t, lat, lon, alt m, 1], ...]}
+RX_LOCK = threading.Lock()
+RX_URL = {"url": None, "t": 0}
+RX_TRK, RX_GONE = 3600000, 600000      # keep an hour of track; forget an aircraft 10 minutes after its last position
+
+
+def rx_find():
+    """where aircraft.json can be read: option receiver_url, else the Aviation Feeder add-on on this Home Assistant"""
+    u = str(OPT.get("receiver_url") or "").strip().rstrip("/")
+    if u:
+        u = u if "://" in u else "http://" + u
+        return [u] if u.endswith(".json") else [u + "/data/aircraft.json", u + "/tar1090/data/aircraft.json"]
+    if not os.environ.get("SUPERVISOR_TOKEN"):
+        return []
+    out = []
+    for a in (_sup("GET", "/addons", timeout=15).get("data") or {}).get("addons") or []:
+        slug = str(a.get("slug") or "")
+        if not slug.endswith("aviation_feeder") or a.get("state") not in (None, "started"):
+            continue
+        i = _sup("GET", f"/addons/{slug}/info", timeout=15).get("data") or {}
+        for h in (i.get("hostname") or slug.replace("_", "-"), i.get("ip_address")):
+            if h:
+                out.append(f"http://{h}:{i.get('ingress_port') or 80}/data/aircraft.json")
+    return out
+
+
+def rx_get(url):
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"Accept-Encoding": "gzip"}), timeout=8) as r:
+        b = r.read(20 << 20)
+    d = json.loads(gzip.decompress(b) if b[:2] == b"\x1f\x8b" else b)
+    if not isinstance(d.get("aircraft"), list):
+        raise ValueError("no aircraft list in the answer")
+    return d
+
+
+def rx_num(a, *ks):
+    for k in ks:
+        if isinstance(a.get(k), (int, float)) and not isinstance(a.get(k), bool):
+            return a[k]
+    return None
+
+
+def rx_geoid(lat, lon):
+    """GPS heights are above the ellipsoid; in and around the Benelux sea level lies about 45 m above that"""
+    return 45 if 47 < lat < 56 and -4 < lon < 14 else 0
+
+
+def rx_take(d, now_ms):
+    """one reading of the receiver"""
+    acs = d["aircraft"]
+    # ages count from when the receiver wrote the list, unless its clock is off
+    t0 = rx_num(d, "now")
+    t0 = t0 * 1000 if t0 and abs(t0 * 1000 - now_ms) < 60000 else now_ms
+    if OPT.get("adsb"):
+        STATE["adsb_points"] += adsb_gliders(acs, t0)[0]
+    for a in acs:
+        hx, cat = str(a.get("hex") or "").upper(), str(a.get("category") or "")
+        # not an aircraft address, a car on the airport, a glider (above), or somebody who does not want to be tracked
+        if not re.fullmatch(r"[0-9A-F]{6}", hx) or cat[:1] == "C" or cat == "B1" or hx in NOTRACK:
+            continue
+        if hx in GLIDERS and now_ms - ADSB_NOT.get(hx, -1e15) > 86400000:
+            continue
+        la, lo, sp = rx_num(a, "lat"), rx_num(a, "lon"), rx_num(a, "seen_pos")
+        if la is None or lo is None or sp is None or sp > 30 or a.get("alt_baro") == "ground" or not in_regions(la, lo):
+            continue
+        g = rx_num(a, "alt_geom")
+        alt = g * .3048 - rx_geoid(la, lo) if g is not None else rx_num(a, "alt_baro")
+        if alt is None:
+            continue
+        alt = round(alt if g is not None else alt * .3048)
+        t, gs, vr = int(t0 - sp * 1000), rx_num(a, "gs"), rx_num(a, "geom_rate", "baro_rate")
+        known = DDB.get(hx)
+        hide = bool(known and not known[3] and hx not in ADSB_NOT)        # its owner asked OGN not to show who it is
+        # words from the radio or the receiver's database: plain characters only
+        w = lambda k, n: re.sub(r"[^ -~]", "", str(a.get(k) or "")).strip()[:n]
+        em = w("emergency", 12)
+        v = {"la": round(la, 5), "lo": round(lo, 5), "alt": alt, "t": t, "gs": None if gs is None else round(gs * 1.852),
+             "trk": rx_num(a, "track", "true_heading"), "vz": None if vr is None else round(vr * .00508, 1), "cat": cat[:2],
+             "r": "" if hide else w("r", 12), "f": "" if hide else w("flight", 8), "m": w("desc", 60) or w("t", 8),
+             "sq": w("squawk", 4), "em": "" if em == "none" else em, "sel": rx_num(a, "nav_altitude_mcp"), "h": 1 if hide else None}
+        with RX_LOCK:
+            o = RX.get(hx)
+            p = o["p"] if o else []
+            if o:
+                if t < o["t"]:
+                    continue
+                for k in ("r", "f", "m", "cat"):        # sent now and then only
+                    v[k] = v[k] or o[k]
+            if not p or t - p[-1][0] >= 9500:
+                p.append([t, v["la"], v["lo"], alt, 1])
+            while p and p[0][0] < t - RX_TRK:
+                p.pop(0)
+            v["p"] = p
+            RX[hx] = v
+    with RX_LOCK:
+        for hx in [k for k, v in RX.items() if v["t"] < now_ms - RX_GONE]:
+            del RX[hx]
+        STATE["receiver_aircraft"] = sum(v["t"] > now_ms - 60000 for v in RX.values())
+
+
+def rx_list(bb, now):
+    """the aircraft heard in the last minute (inside the box s, w, n, e)"""
+    with RX_LOCK:
+        return {k: {x: y for x, y in v.items() if x != "p" and y not in (None, "")} for k, v in RX.items()
+                if v["t"] > now - 60000 and (not bb or bb[0] <= v["la"] <= bb[2] and bb[1] <= v["lo"] <= bb[3])}
+
+
+def rx_loop():
+    if not OPT.get("receiver") or OPT.get("primary_url") and not OPT.get("receiver_url"):
+        return
+    fails = 0
+    while True:
+        try:
+            if not RX_URL["url"]:
+                urls, err = rx_find(), None
+                if not urls:        # no receiver here: look again now and then
+                    STATE["receiver_error"] = "no receiver found"
+                    time.sleep(600)
+                    continue
+                for u in urls:
+                    try:
+                        rx_get(u)
+                        RX_URL["url"] = u
+                        log("own ADS-B receiver:", u)
+                        break
+                    except Exception as e:
+                        err = e
+                else:
+                    raise err
+            d = rx_get(RX_URL["url"])
+            now_ms = time.time() * 1000
+            rx_take(d, now_ms)
+            STATE.update(receiver_ok=True, receiver_t=int(now_ms), receiver_error=None)
+            fails = 0
+        except Exception as e:
+            fails += 1
+            # the status page is public: what went wrong, not where the receiver is
+            STATE.update(receiver_ok=False, receiver_error=type(e).__name__)
+            if fails in (1, 30) or fails % 500 == 0:
+                log("own ADS-B receiver:", RX_URL["url"] or "", e)
+            if fails % 12 == 0:
+                RX_URL["url"] = None        # it may have moved
+        time.sleep(5 if fails < 12 else 60)
 
 
 # ---------------- Convek soaring forecast (optional) ----------------
@@ -3261,7 +3432,7 @@ def main():
         pool_put(c)
     if OPT.get("primary_url"):
         log(f"backup server for {OPT['primary_url']}")
-    for fn in (flusher, ddb_loop, aprs_loop, adsb_loop, convek_loop, mapshare_loop, stats_loop, sensor_loop, fd_watchdog, sync_loop):
+    for fn in (flusher, ddb_loop, aprs_loop, adsb_loop, rx_loop, convek_loop, mapshare_loop, stats_loop, sensor_loop, fd_watchdog, sync_loop):
         threading.Thread(target=fn, daemon=True).start()
     if SAT and OPT.get("sat"):
         SAT.setup(OPT.get("sat_regions") or [], log, light=bool(OPT.get("primary_url")), data=DATA)

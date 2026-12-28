@@ -18,6 +18,8 @@ flight of the day, even if your phone only opened the map later.
 | `adsb` | `true` | Also record gliders from ADS-B (the free adsb.lol network), to fill gaps where OGN has no coverage |
 | `adsb_poll_s` | `30` | How often to look whether adsb.lol should be asked, in seconds; with a feeder key also how often an area with ADS-B gliders is asked |
 | `adsb_key` | empty | Your adsb.lol API key, if you have one. Without a key adsb.lol answers 500 requests a day, with a free key on request 1,000, with a feeder key (you run a receiver for them) 7,200. Keys: https://adsb.lol/mmb and https://adsb.lol/request |
+| `receiver` | `true` | Use your own ADS-B receiver: the Aviation Feeder add-on on this Home Assistant is found by itself. Its gliders are recorded; other aircraft are shown on Glidar under "Other aircraft", with the last hour of their track, and not stored |
+| `receiver_url` | empty | Only if your receiver is not found, or runs elsewhere: its address, for example `http://192.168.1.20:8504` (any readsb / tar1090) |
 | `phone` | `true` | Accept positions from pilots' phones running Traccar Client (see below) |
 | `admin_key` | empty | Optional: if set, the tracker page asks for it before changes |
 | `phone_key` | empty | Optional: if set, phones must add `?key=…` to the server URL |
@@ -60,6 +62,7 @@ The address is remembered on that device. Use `?trk=off` to forget it.
 | `/api/tracks?ids=DDA5BA,4B1886&from=<ms>&to=<ms>&since=<ms>&step=<s>&bbox=s,w,n,e` | Tracks of several aircraft |
 | `/api/track/DDA5BA?from=<ms>` | One aircraft |
 | `/api/igc/DDA5BA?from=<ms>` | One aircraft as an IGC file (OGN data, not a signed flight recorder file) |
+| `/api/aircraft?bbox=s,w,n,e` | Aircraft other than gliders that your own ADS-B receiver hears now; `/api/aircraft/4CA295` gives one with the last hour of its track |
 | `/api/sat/info?la=&lo=` | Newest Meteosat time for the area around that point |
 | `/api/sat?mode=clouds\|photo&bbox=s,w,n,e&w=&h=[&t=]` | Cloud picture for that box: `clouds` only the clouds (WebP with transparency), `photo` the whole picture (JPEG). The box actually covered is in the `X-Sat-Bbox` header |
 

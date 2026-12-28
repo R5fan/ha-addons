@@ -1,3 +1,8 @@
+## 0.9.72
+- Uses your own ADS-B receiver. The Aviation Feeder add-on on the same Home Assistant is found by itself; another receiver (readsb / tar1090) can be given in the new option `receiver_url`. Gliders it hears are recorded, without using up requests to adsb.lol.
+- Jets, motor planes and helicopters it hears are passed on to Glidar for "Other aircraft", with flight number, type and the last hour of their track (`/api/aircraft`). They are kept in memory only. Glidar shows them on its test site first.
+- Where the receiver stands is never passed on. `/api/status` shows `receiver_ok`, `receiver_aircraft` and `receiver_error`.
+
 ## 0.9.71
 - ADS-B: a jet or light plane no longer shows up as a glider. Some gliders are in the OGN device database under an ID that is really the transponder address of another aircraft (seen: D-5241, an ASW 24, under the address of a Citation jet, and OK-7430, an Astir, under that of an Airbus A320). Such an aircraft is now recognised by its category, speed or registration and left out.
 - Points of such an aircraft that were already recorded are left out of the glider's track, barogram and distance, so they no longer hide the glider's own FLARM track.

@@ -1,5 +1,5 @@
 name: Glidar
-version: "0.9.71"
+version: "0.9.72"
 slug: ogn_tracks
 description: Records glider tracks from the Open Glider Network and serves them to the thermal maps
 url: https://github.com/R5fan/ha-addons
@@ -46,6 +46,7 @@ options:
   adsb: true
   adsb_poll_s: 30
   adsb_key: ""
+  receiver: true
   phone: true
   phone_key: ""
   admin_key: ""
@@ -83,6 +84,8 @@ schema:
   adsb: bool?
   adsb_poll_s: int(10,600)?
   adsb_key: password?
+  receiver: bool?
+  receiver_url: str?
   phone: bool?
   phone_key: password?
   admin_key: password?
