@@ -18,13 +18,14 @@ try:
     import netto as NETTO     # netto map, also numpy and Pillow
 except Exception:
     NETTO = None
+import photo as PHOTO       # hi-res photo tiles kept on this server
 import urllib.request
 import urllib.error
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.72"
+VERSION = "0.9.73"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -42,7 +43,7 @@ DEFAULTS = {"regions": ["-23.43,18.27,500", "51.0,4.8,300"], "aircraft_types": [
             "mapshare": [], "mapshare_poll_s": 120, "mapshare_max": 50,
             "ha_sensors": True, "snapshots": True, "glidar_url": "https://glidar.org",
             "adsb": True, "adsb_poll_s": 30, "adsb_key": "", "phone": True, "phone_key": "", "admin_key": "", "receiver": True, "receiver_url": "", "adsb_url": "https://api.adsb.lol/v2/point/{lat}/{lon}/{nm}",
-            "sat": True, "sat_regions": ["-23.43,18.27,650", "50.8,4.6,330"]}
+            "sat": True, "sat_regions": ["-23.43,18.27,650", "50.8,4.6,330"], "photo": True, "photo_max_mb": 4000}
 
 
 def log(*a):
@@ -1002,6 +1003,15 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, ADMIN_HTML, "text/html; charset=utf-8")
             if path in ("/api/sat", "/api/sat/info", "/api/sat/tile"):
                 return self.sat(path, q)
+            m = re.match(r"^/photo/(\d{1,2})/(\d{1,6})/(\d{1,6})\.jpg$", path)
+            if m:        # hi-res photo background, see photo.py; the .jpg name lets Cloudflare keep copies too
+                t = tuple(int(v) for v in m.groups())
+                if not OPT.get("photo") or OPT.get("primary_url") or not PHOTO.inside(*t):
+                    return self.send(410, {"ok": False, "reason": "not kept here"})   # not 404: that is an older server, which Glidar then stops asking
+                b = PHOTO.get(*t)
+                if not b:
+                    return self.send(503, {"ok": False, "reason": "being fetched"})
+                return self.send(200, b, "image/jpeg", cache="public, max-age=2592000")
             m = re.match(r"^/api/aircraft(?:/([0-9A-Fa-f]{6}))?$", path)
             if m:        # what the own ADS-B receiver hears, gliders excepted
                 if m.group(1):
@@ -1030,6 +1040,7 @@ class H(BaseHTTPRequestHandler):
                                                navigator=sorted(NAVI.values(), key=lambda v: -v["t"])[:40],
                                                aircraft_24h=n_ac, points_24h=n_pts, retention_days=OPT["retention_days"], fds=fd_count(), rss_mb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024),
                                                db_mb=round(os.path.getsize(DB) / 1e6, 1) if os.path.exists(DB) else 0,
+                                               photo=PHOTO.STATE if OPT.get("photo") and not OPT.get("primary_url") else None,
                                                sat_src={"meteosat": SAT.STATE.get("latest"), "meteosat_error": SAT.STATE.get("error"), "himawari": SAT.HSTATE.get("latest"), "himawari_error": SAT.HSTATE.get("error"), "himawari_checked": int(SAT.HSTATE.get("checked") or 0), "goes": SAT.GSTATE.get("latest"), "goes_error": SAT.GSTATE.get("error")} if SAT else None))
                 if path == "/api/selfupdate":
                     # on demand (admin key): this backup checks the add-on store now and updates itself if there is a newer Glidar
@@ -3440,6 +3451,8 @@ def main():
         log(f"satellite clouds for {len(SAT.AREAS)} area(s), keeping up to {SAT.KEEP} images")
     elif OPT.get("sat"):
         log("satellite clouds off:", _SAT_ERR)
+    if OPT.get("photo") and not OPT.get("primary_url"):
+        PHOTO.setup(OPT["regions"], DATA, int(OPT.get("photo_max_mb") or 4000), log, "glidar-tracks/" + VERSION + " (glidar.org)")
     srv = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), H)
     if OPT["ssl"]:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

@@ -1,3 +1,7 @@
+## 0.9.73
+- The hi-res photo background now also comes from this server, because EOX's free server lets part of the requests hang for 2 to 20 seconds. The photo tiles of the areas in `regions` are kept on disk: fetched slowly ahead (about 1 GB, a day and a half), the rest as soon as somebody looks at it. Glidar uses them on its test site first and still asks EOX itself when this server doesn't have a tile.
+- New options `photo` (on) and `photo_max_mb` (4000). Nothing is stored when less than 3 GB of the disk is free, and the tiles stay out of Home Assistant backups. `/api/status` shows how many there are under `photo`.
+
 ## 0.9.72
 - Uses your own ADS-B receiver. The Aviation Feeder add-on on the same Home Assistant is found by itself; another receiver (readsb / tar1090) can be given in the new option `receiver_url`. Gliders it hears are recorded, without using up requests to adsb.lol.
 - Jets, motor planes and helicopters it hears are passed on to Glidar for "Other aircraft", with flight number, type and the last hour of their track (`/api/aircraft`). They are kept in memory only. Glidar shows them on its test site first.

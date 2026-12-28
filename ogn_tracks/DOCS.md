@@ -28,6 +28,8 @@ flight of the day, even if your phone only opened the map later.
 | `auto_update` | `true` | On a backup server: update this add-on by itself when the main server runs a newer version. On demand: `/api/selfupdate?key=<admin key>` |
 | `sat` | `true` | Prepare the Meteosat cloud pictures for Glidar ("Clouds on map" and "Live satellite") |
 | `sat_regions` | Namibia 650 km, Benelux 330 km | Areas for the cloud pictures: `latitude,longitude,radius_km`. The main server keeps all daylight pictures of yesterday and today on disk for replay (about 0.5 to 1 GB) |
+| `photo` | `true` | Keep the tiles of the hi-res photo background (EOX Sentinel-2 cloudless, CC BY-NC-SA 4.0) for the areas in `regions`. Fetched slowly ahead: the whole area up to zoom 11, 40 km around its centre up to zoom 14, about 1 GB; the rest when somebody looks at it. Not on a backup server, and left out of Home Assistant backups |
+| `photo_max_mb` | 4000 | At most this much disk space for the photo tiles. Nothing is stored either when less than 3 GB of the disk is free |
 
 Pilots who set "no tracking" in their FLARM or in the OGN device database are never stored. Registrations
 and competition numbers are only shown for devices that allow identification.
