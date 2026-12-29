@@ -1,3 +1,8 @@
+## 0.9.74
+- The thermal heatmap is added up here, once for every new day, and Glidar only fetches the finished map (`/api/heat`). For Namibia that is about 70 KB instead of 3.6 MB (30 MB unpacked). It also makes a heatmap for the Alps possible. The maps are in `heat` in the add-on's data (a few MB, left out of backups; they are made again if they are missing).
+- Thermal statistics count real gliders only. Planes, helicopters and jets that came in as "glider" (heard by transponder, or with a wrong ID in the OGN device database) made whole regions look poor in thermals, most of all in Europe. After the update the days whose positions are still stored are worked out again in the background, one at a time.
+- Working out the statistics of a day no longer keeps the database locked meanwhile.
+
 ## 0.9.73
 - The hi-res photo background now also comes from this server, because EOX's free server lets part of the requests hang for 2 to 20 seconds. The photo tiles of the areas in `regions` are kept on disk: fetched slowly ahead (about 1 GB, a day and a half), the rest as soon as somebody looks at it. Glidar uses them on its test site first and still asks EOX itself when this server doesn't have a tile.
 - New options `photo` (on) and `photo_max_mb` (4000). Nothing is stored when less than 3 GB of the disk is free, and the tiles stay out of Home Assistant backups. `/api/status` shows how many there are under `photo`.

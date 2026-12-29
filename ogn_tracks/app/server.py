@@ -18,6 +18,10 @@ try:
     import netto as NETTO     # netto map, also numpy and Pillow
 except Exception:
     NETTO = None
+try:
+    import heat as HEAT       # thermal heatmap, added up here; needs numpy
+except Exception:
+    HEAT = None
 import photo as PHOTO       # hi-res photo tiles kept on this server
 import urllib.request
 import urllib.error
@@ -25,7 +29,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.73"
+VERSION = "0.9.74"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -143,6 +147,7 @@ def db_init():
     CREATE TABLE IF NOT EXISTS stat_climbs(day TEXT, fh TEXT, ph TEXT, t INTEGER, lat REAL, lon REAL,
         a0 INTEGER, a1 INTEGER, rate REAL, gain INTEGER, dur INTEGER, we REAL, wn REAL);
     CREATE INDEX IF NOT EXISTS stat_climbs_ll ON stat_climbs(lat, lon);
+    CREATE INDEX IF NOT EXISTS stat_climbs_day ON stat_climbs(day);
     CREATE TABLE IF NOT EXISTS stat_visits(day TEXT, ci INTEGER, cj INTEGER, n INTEGER, PRIMARY KEY(day, ci, cj));
     CREATE TABLE IF NOT EXISTS stat_vis2(day TEXT, ci INTEGER, cj INTEGER, m INTEGER, n INTEGER, PRIMARY KEY(day, ci, cj, m));
     CREATE TABLE IF NOT EXISTS shares(name TEXT PRIMARY KEY, pw TEXT, dev TEXT, label TEXT, model TEXT,
@@ -1053,6 +1058,14 @@ class H(BaseHTTPRequestHandler):
                     with CVK_LOCK:
                         return self.send(200, CVK if CVK.get("fields") else {"ok": False, "errors": CVK.get("errors", []), "bbox": OPT["convek_bbox"],
                                                                              "reason": "no forecast yet" if OPT["convek_key"] else "no API key configured"})
+                if path == "/api/heat":      # the finished heatmap of one area, see heat.py
+                    if not HEAT or OPT.get("primary_url") or q.get("site", [""])[0] not in HEAT.AREAS:
+                        return self.send(404, {"error": "no heatmap here"})
+                    try:
+                        hit = HEAT.answer(c, DATA, q["site"][0], q)
+                    except KeyError:
+                        return self.send(404, {"error": "no such map"})
+                    return self.send_cached(hit) if hit else self.send(503, {"error": "being added up, try again later"})
                 if path == "/api/stats":
                     # the statistics change once a day, but every Glidar page load asks for them: keep the
                     # finished (compressed) answer instead of rebuilding several MB of JSON each time
@@ -1914,14 +1927,30 @@ def _flight_stats(s):
     return climbs, cells
 
 
+def _is_glider(f, dev, known, climbs):
+    """Aircraft that say "glider" are not all gliders: OGN passes on planes heard by transponder that way too, and some owners registered an
+    address that belongs to a jet. Those never circle, and made whole regions look poor in thermals. f: [(t s, lat, lon, alt)] of one flight,
+    known: the OGN database lists the device as a glider, climbs: how many it had in circles."""
+    v = []; a = f[0]
+    for b in f[1:]:
+        if b[0] - a[0] >= 20:
+            v.append(_km(a, b) / ((b[0] - a[0]) / 3600)); a = b
+    if sum(x > 400 for x in v) >= 3:
+        return False
+    mid = sorted(v)[len(v) // 2] if v else 0
+    if known or climbs:
+        return known or mid <= 200
+    return dev[0] == "D" and mid <= 160      # unknown and never circled: only FLARM's own IDs (D.....), not transponder addresses
+
+
 def stats_day(c, day, salt):
     t0 = calendar.timegm(time.strptime(day, "%Y-%m-%d")) * 1000; t1 = t0 + 86400000
     skip = {d for (d,) in c.execute("SELECT dev FROM ddb WHERE tracked=0")}
     devs = [d for (d,) in c.execute("SELECT DISTINCT p.dev FROM pts p JOIN ac a ON a.dev=p.dev WHERE a.typ=1 AND p.t>=? AND p.t<?", (t0, t1))]
-    nfl = 0; visits = {}
-    c.execute("DELETE FROM stat_climbs WHERE day=?", (day,)); c.execute("DELETE FROM stat_vis2 WHERE day=?", (day,))
+    kind = dict(c.execute("SELECT dev,atype FROM ddb WHERE atype>0"))
+    nfl = 0; visits = {}; found = []      # written at the end, so that the recorder never waits for the working out
     for dev in devs:
-        if dev in skip or SHARE_META.get(dev):
+        if dev in skip or SHARE_META.get(dev) or kind.get(dev, 1) != 1:
             continue
         raw = c.execute("SELECT t,lat,lon,alt FROM pts WHERE dev=? AND t>=? AND t<? ORDER BY t", (dev, t0, t1)).fetchall()
         pts = []; last = -1e18
@@ -1939,13 +1968,16 @@ def stats_day(c, day, salt):
         for k, f in enumerate(flights):
             if len(f) < 60 or f[-1][0] - f[0][0] < 1200 or max(p[3] for p in f) - min(p[3] for p in f) < 300:
                 continue
-            nfl += 1; fh = hashlib.sha1(f"{salt}{dev}{day}{k}".encode()).hexdigest()[:10]
             climbs, cells = _flight_stats(f)
-            c.executemany("INSERT INTO stat_climbs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                          [(day, fh, ph, int(t), round(la, 5), round(lo, 5), int(a0), int(a1), r, int(g), int(du),
+            if not _is_glider(f, dev, dev in kind, len(climbs)):
+                continue
+            nfl += 1; fh = hashlib.sha1(f"{salt}{dev}{day}{k}".encode()).hexdigest()[:10]
+            found.extend([(day, fh, ph, int(t), round(la, 5), round(lo, 5), int(a0), int(a1), r, int(g), int(du),
                             w[0] if w else None, w[1] if w else None) for t, la, lo, a0, a1, r, g, du, w in climbs])
             for cell, m in cells.items():
                 visits[cell + (m,)] = visits.get(cell + (m,), 0) + 1
+    c.execute("DELETE FROM stat_climbs WHERE day=?", (day,)); c.execute("DELETE FROM stat_vis2 WHERE day=?", (day,))
+    c.executemany("INSERT INTO stat_climbs VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", found)
     c.executemany("INSERT INTO stat_vis2 VALUES(?,?,?,?,?)", [(day, ci, cj, m, n) for (ci, cj, m), n in visits.items()])
     c.execute("INSERT OR REPLACE INTO stat_days VALUES(?,?,?)", (day, nfl, int(time.time())))
     c.commit()
@@ -2102,6 +2134,50 @@ def sync_loop():
         time.sleep(120)
 
 
+STAT_REV = 2      # 2 (0.9.74): only real gliders count, see _is_glider
+
+
+def stats_redo(c, salt):
+    """After a change in what counts, the days whose points are all still stored are worked out again, one at a time with a pause.
+    Older days keep what they had. Returns the revision that holds for all days that could be done."""
+    f = os.path.join(DATA, "stat_rev.json")
+    try:
+        with open(f) as h:
+            st = json.load(h)
+    except (OSError, ValueError):
+        st = {"rev": 1, "done": []}
+    if st["rev"] == STAT_REV:
+        return STAT_REV
+    if st.get("to") != STAT_REV:
+        st = {"rev": st["rev"], "to": STAT_REV, "done": []}
+    row = c.execute("SELECT MIN(t) FROM pts").fetchone()
+    for (d,) in c.execute("SELECT day FROM stat_days ORDER BY day DESC").fetchall():
+        t0 = calendar.timegm(time.strptime(d, "%Y-%m-%d")) * 1000
+        if d in st["done"] or not row or row[0] is None or row[0] >= t0:
+            continue
+        n0 = c.execute("SELECT flights FROM stat_days WHERE day=?", (d,)).fetchone()[0]
+        n = stats_day(c, d, salt); log(f"thermal stats {d} again: {n} glider flights, was {n0}")
+        st["done"].append(d)
+        with open(f, "w") as h:
+            json.dump(st, h)
+        time.sleep(REDO_PAUSE)
+    with open(f, "w") as h:
+        json.dump({"rev": STAT_REV, "done": []}, h)
+    return STAT_REV
+
+
+REDO_PAUSE = 10
+
+
+def heat_update(c, rev):
+    if HEAT:
+        try:
+            HEAT.update(c, DATA, OPT.get("glidar_url", "https://glidar.org").rstrip("/"), tz_off, log, rev)
+        except Exception:
+            STATE["errors"] += 1
+            traceback.print_exc()
+
+
 def stats_loop():
     if OPT.get("primary_url"):
         log("backup server: no statistics here (the main server makes them)")
@@ -2109,6 +2185,16 @@ def stats_loop():
     time.sleep(90)
     salt = _salt()
     c = db_connect()   # one long-lived connection (see the note at the pool)
+    try:
+        if c.execute("SELECT 1 FROM stat_days LIMIT 1").fetchone():
+            heat_update(c, 1)      # something to show while the days are done again
+            stats_redo(c, salt); STATS_CACHE.clear()
+        else:
+            with open(os.path.join(DATA, "stat_rev.json"), "w") as h:
+                json.dump({"rev": STAT_REV, "done": []}, h)
+    except Exception:
+        c.rollback(); STATE["errors"] += 1
+        traceback.print_exc()
     while True:
         try:
             row = c.execute("SELECT MIN(t) FROM pts").fetchone()
@@ -2122,10 +2208,12 @@ def stats_loop():
                         n = stats_day(c, d, salt); log(f"thermal stats {d}: {n} flights"); new = True
                     d = time.strftime("%Y-%m-%d", time.gmtime(calendar.timegm(time.strptime(d, "%Y-%m-%d")) + 86400))
                 lastday = c.execute("SELECT MAX(day) FROM stat_days").fetchone()[0]
+                if new:
+                    STATS_CACHE.clear()
+                heat_update(c, stats_redo(c, salt))
                 if lastday:
                     snapshots(c, lastday)
                 if new:
-                    STATS_CACHE.clear()
                     ha_update(c)
         except Exception:
             try:
