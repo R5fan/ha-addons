@@ -64,7 +64,7 @@ The address is remembered on that device. Use `?trk=off` to forget it.
 | `/api/tracks?ids=DDA5BA,4B1886&from=<ms>&to=<ms>&since=<ms>&step=<s>&bbox=s,w,n,e` | Tracks of several aircraft |
 | `/api/track/DDA5BA?from=<ms>` | One aircraft |
 | `/api/igc/DDA5BA?from=<ms>` | One aircraft as an IGC file (OGN data, not a signed flight recorder file) |
-| `/api/heat?site=alps&vw=alt|src&per=all` | The finished thermal heatmap of one of Glidar's areas: flights that passed and flights that climbed, per 1 km cell; `&climbs=1` gives the climbs themselves |
+| `/api/heat?site=alps&vw=alt\|src&per=all` | The finished thermal heatmap of one of Glidar's areas: flights that passed and flights that climbed, per 1 km cell; `&climbs=1` gives the climbs themselves |
 | `/api/aircraft?bbox=s,w,n,e` | Aircraft other than gliders that your own ADS-B receiver hears now; `/api/aircraft/4CA295` gives one with the last hour of its track |
 | `/api/sat/info?la=&lo=` | Newest Meteosat time for the area around that point |
 | `/api/sat?mode=clouds\|photo&bbox=s,w,n,e&w=&h=[&t=]` | Cloud picture for that box: `clouds` only the clouds (WebP with transparency), `photo` the whole picture (JPEG). The box actually covered is in the `X-Sat-Bbox` header |
