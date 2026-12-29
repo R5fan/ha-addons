@@ -1,3 +1,6 @@
+## 0.9.75
+- Thermal statistics: two aircraft under one ID (seen: one in Namibia, one in Europe) no longer draw lines across the heatmap between them; each keeps its own flight. A transmitter that sends broken positions, which drew wide bands, is left out. The stored days are worked out once more in the background after the update (about 20 minutes).
+
 ## 0.9.74
 - The thermal heatmap is added up here, once for every new day, and Glidar only fetches the finished map (`/api/heat`). For Namibia that is about 70 KB instead of 3.6 MB (30 MB unpacked). It also makes a heatmap for the Alps possible. The maps are in `heat` in the add-on's data (a few MB, left out of backups; they are made again if they are missing).
 - Thermal statistics count real gliders only. Planes, helicopters and jets that came in as "glider" (heard by transponder, or with a wrong ID in the OGN device database) made whole regions look poor in thermals, most of all in Europe. After the update the days whose positions are still stored are worked out again in the background, one at a time.

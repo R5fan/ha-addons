@@ -29,7 +29,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-VERSION = "0.9.74"
+VERSION = "0.9.75"
 OPTS_FILE = os.environ.get("OGN_OPTIONS", "/data/options.json")
 DATA = os.environ.get("OGN_DATA", "/data")
 APRS_HOST = os.environ.get("OGN_APRS_HOST", "aprs.glidernet.org")
@@ -1927,6 +1927,27 @@ def _flight_stats(s):
     return climbs, cells
 
 
+def _untangle(pts):
+    """One ID can be two aircraft (seen: one in Namibia, one in Europe) or a transmitter that sends broken positions. Joining up its points
+    drew lines and whole bands across the map. Each point goes to the track it can have been reached from at 400 km/h, else it starts
+    a new one. Returns the tracks; none when so many are needed that the positions make no sense. pts: [(t s, lat, lon, alt)]"""
+    T = []; live = []
+    for p in pts:
+        live = [x for x in live if p[0] - x[-1][0] <= 900]; best = None
+        for x in live:
+            q = x[-1]; km = _km(q, p)
+            if km <= 0.5 + (p[0] - q[0]) / 9 and (best is None or km < best[0]):
+                best = (km, x)
+        if best:
+            best[1].append(p)
+        else:
+            x = [p]; T.append(x); live.append(x)
+            if len(live) > 40:
+                return []
+    lone = sum(len(x) for x in T if len(x) < 10)
+    return [] if lone >= 20 and lone > 0.04 * len(pts) else T
+
+
 def _is_glider(f, dev, known, climbs):
     """Aircraft that say "glider" are not all gliders: OGN passes on planes heard by transponder that way too, and some owners registered an
     address that belongs to a jet. Those never circle, and made whole regions look poor in thermals. f: [(t s, lat, lon, alt)] of one flight,
@@ -1939,7 +1960,7 @@ def _is_glider(f, dev, known, climbs):
         return False
     mid = sorted(v)[len(v) // 2] if v else 0
     if known or climbs:
-        return known or mid <= 200
+        return mid <= (250 if known else 200)
     return dev[0] == "D" and mid <= 160      # unknown and never circled: only FLARM's own IDs (D.....), not transponder addresses
 
 
@@ -1957,13 +1978,7 @@ def stats_day(c, day, salt):
         for t, la, lo, al in raw:
             if t - last >= 4000 and al > 0:
                 pts.append((t / 1000, la / 1e5, lo / 1e5, al)); last = t
-        flights = []; cur = []
-        for p in pts:
-            if cur and p[0] - cur[-1][0] > 900:
-                flights.append(cur); cur = []
-            cur.append(p)
-        if cur:
-            flights.append(cur)
+        flights = _untangle(pts)       # also split where nothing was heard for 15 minutes
         ph = hashlib.sha1((salt + dev).encode()).hexdigest()[:10]
         for k, f in enumerate(flights):
             if len(f) < 60 or f[-1][0] - f[0][0] < 1200 or max(p[3] for p in f) - min(p[3] for p in f) < 300:
@@ -2134,7 +2149,7 @@ def sync_loop():
         time.sleep(120)
 
 
-STAT_REV = 2      # 2 (0.9.74): only real gliders count, see _is_glider
+STAT_REV = 3      # 2 (0.9.74): only real gliders count, see _is_glider. 3 (0.9.75): two aircraft under one ID are told apart, see _untangle
 
 
 def stats_redo(c, salt):
